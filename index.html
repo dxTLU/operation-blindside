@@ -1,0 +1,138 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Operation: Blindside</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link href="https://fonts.googleapis.com/css2?family=Share+Tech+Mono&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="./style.css">
+
+  <!-- PeerJS (WebRTC helper). Exposes a global `Peer`. -->
+  <script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
+
+  <!-- Import map: lets our ES modules `import * as THREE from 'three'` straight from the CDN. -->
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+      "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+    }
+  }
+  </script>
+</head>
+<body>
+  <!-- ======================= MENU ======================= -->
+  <div id="menu">
+    <div class="menu-box">
+      <div class="rec-dot">● REC</div>
+      <h1>OPERATION:<br><span>BLINDSIDE</span></h1>
+      <p class="tag">One thief. One building. Someone is listening.</p>
+
+      <div class="menu-cols">
+        <section>
+          <h2>OVERSEER</h2>
+          <p>Host the room. Watch the blueprint, the cameras, and listen to the bug.</p>
+          <button class="btn big" id="btn-host">HOST (OVERSEER)</button>
+        </section>
+        <section>
+          <h2>THIEF</h2>
+          <p>Enter the 5-character room code from the Overseer. Microphone required for the full experience.</p>
+          <input id="code" maxlength="5" placeholder="CODE" autocomplete="off" spellcheck="false">
+          <button class="btn big" id="btn-join">JOIN (THIEF)</button>
+        </section>
+      </div>
+
+      <div class="menu-row">
+        <button class="btn" id="btn-solo">SOLO PRACTICE (THIEF, OFFLINE)</button>
+        <button class="btn" id="btn-local-host">LOCAL TEST: OVERSEER TAB</button>
+        <button class="btn" id="btn-local-join">LOCAL TEST: THIEF TAB</button>
+        <button class="btn" id="btn-help">HOW TO PLAY</button>
+      </div>
+      <p class="dim small">Desktop Chrome/Edge · headphones recommended (prevents mic feedback) · LOCAL TEST runs two tabs of this browser without internet (no voice).</p>
+      <div id="menu-status" class="dim"></div>
+    </div>
+  </div>
+
+  <!-- ======================= HOW TO PLAY ======================= -->
+  <div id="help" class="overlay hidden">
+    <div class="panel">
+      <h2>HOW TO PLAY</h2>
+      <h3>THIEF</h3>
+      <ul>
+        <li><b>WASD</b> move · <b>Mouse</b> look · <b>Shift</b> sprint · <b>Ctrl / C</b> crouch</li>
+        <li><b>F</b> flashlight · <b>E</b> pick up / drop loot · <b>Esc</b> release mouse · <b>F9</b> shadows on/off</li>
+        <li><b>Doors:</b> aim at a door, <b>hold left mouse</b> and move the mouse sideways. Move it <b>slowly</b> — fast doors creak and the Overseer hears them.</li>
+        <li>Steal the <b>gold bar</b> (heavy: no flashlight, no sprint) or the <b>documents</b> from the VAULT and bring them back to the green <b>EXIT</b> zone.</li>
+        <li>Your microphone is bugged. The more you panic, the louder it transmits. Keep calm. Keep quiet.</li>
+      </ul>
+      <h3>OVERSEER</h3>
+      <ul>
+        <li>You can't see the thief. Watch the <b>camera feeds</b>, <b>sensor pings</b> and listen to the <b>AUDIO INTERCEPT</b>.</li>
+        <li>Click doors to lock them (8 s cooldown), lights and breakers to kill power, cameras to toggle them.</li>
+        <li>Traps: <b>ALARM</b>, <b>GAS VENT</b> (kills if the thief stays in the vent room 6 s), <b>LOCKDOWN</b> (all doors, 10 s, once).</li>
+        <li>Seal the thief in a room (every door locked) for 20 s to win.</li>
+      </ul>
+      <button class="btn" id="btn-help-close">CLOSE</button>
+    </div>
+  </div>
+
+  <!-- ======================= THIEF VIEW ======================= -->
+  <canvas id="game"></canvas>
+  <div id="hud-thief" class="hidden">
+    <div id="hud-rec"><span class="blink">●</span> REC</div>
+    <div id="hud-time">----</div>
+    <div id="hud-batt"><span class="batt"><i></i><i></i><i></i></span> BODYCAM-07</div>
+    <div id="crosshair"></div>
+    <div id="hint"></div>
+    <div id="stamina" class="hidden"><div></div></div>
+    <div id="lock-overlay" class="overlay-text hidden">CLICK TO RESUME</div>
+  </div>
+
+  <!-- ======================= OVERSEER VIEW ======================= -->
+  <div id="overseer" class="hidden">
+    <header id="ov-head">
+      <span class="title">BLINDSIDE // FACILITY CONTROL</span>
+      <span id="ov-code"></span>
+      <span id="ov-status" class="status">OFFLINE</span>
+      <span id="ov-clock">T+00:00</span>
+    </header>
+    <div id="ov-map"><canvas id="blueprint"></canvas></div>
+    <div id="ov-cams"></div>
+    <div id="ov-bottom">
+      <section id="ov-select"><h3>SELECTED</h3><div id="ov-select-body"><p class="dim">Nothing selected.<br>Click a door, light, breaker or camera.</p></div></section>
+      <section id="ov-traps"><h3>COUNTERMEASURES</h3>
+        <button class="btn danger" id="trap-alarm">ALARM</button>
+        <button class="btn danger" id="trap-gas">GAS VENT</button>
+        <button class="btn danger" id="trap-lockdown">LOCKDOWN ×1</button>
+      </section>
+      <section id="ov-audio"><h3>AUDIO INTERCEPT</h3><canvas id="icpt" width="300" height="90"></canvas><div id="icpt-status" class="dim small">NO CARRIER</div></section>
+      <section id="ov-logwrap"><h3>EVENT LOG</h3><div id="log"></div></section>
+    </div>
+    <div class="scanlines"></div>
+  </div>
+
+  <!-- ======================= SHARED OVERLAYS ======================= -->
+  <div id="connect-overlay" class="overlay hidden">
+    <div class="panel">
+      <h2 id="connect-title">CONNECTING…</h2>
+      <p id="connect-text"></p>
+      <div class="menu-row">
+        <button class="btn hidden" id="btn-begin">CLICK TO BEGIN</button>
+        <button class="btn hidden" id="btn-retry">RETRY</button>
+        <button class="btn" id="btn-back">BACK TO MENU</button>
+      </div>
+    </div>
+  </div>
+  <div id="endscreen" class="overlay hidden">
+    <div class="panel">
+      <h1></h1>
+      <p></p>
+      <button class="btn" onclick="location.reload()">BACK TO MENU</button>
+    </div>
+  </div>
+  <div id="toast"></div>
+
+  <script type="module" src="./js/main.js"></script>
+</body>
+</html>

@@ -1,0 +1,137 @@
+/* ===================================================================
+   Operation: Blindside — UI styles (dark, monospace, green phosphor)
+   =================================================================== */
+:root {
+  --bg: #020605;
+  --fg: #b9ffd0;
+  --green: #3dff7a;
+  --dim: #5f8f72;
+  --cyan: #5fe1ff;
+  --red: #ff4d4d;
+  --amber: #ffd34d;
+  --font: "Share Tech Mono", ui-monospace, Menlo, Consolas, monospace;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; background: var(--bg); color: var(--fg); font-family: var(--font); overflow: hidden; }
+.hidden { display: none !important; }
+.dim { color: var(--dim); }
+.small { font-size: 12px; }
+.red { color: var(--red); }
+
+/* ---------- Buttons & inputs ---------- */
+.btn {
+  font-family: var(--font); font-size: 14px; letter-spacing: 1px;
+  background: transparent; color: var(--green); border: 1px solid var(--green);
+  padding: 8px 14px; cursor: pointer; text-transform: uppercase;
+}
+.btn:hover:not(:disabled) { background: var(--green); color: #000; }
+.btn:disabled { opacity: 0.35; cursor: default; }
+.btn.big { font-size: 18px; padding: 12px 18px; width: 100%; }
+.btn.danger { color: var(--red); border-color: var(--red); }
+.btn.danger:hover:not(:disabled) { background: var(--red); color: #000; }
+input#code {
+  width: 100%; font-family: var(--font); font-size: 28px; text-align: center; letter-spacing: 10px;
+  text-transform: uppercase; background: #000; color: var(--green); border: 1px solid var(--dim);
+  padding: 8px; margin-bottom: 10px;
+}
+
+/* ---------- Menu ---------- */
+#menu {
+  position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; z-index: 20;
+  background: radial-gradient(ellipse at center, #071a10 0%, #000 75%);
+}
+#menu::after { /* scanlines */
+  content: ""; position: absolute; inset: 0; pointer-events: none;
+  background: repeating-linear-gradient(0deg, rgba(0,0,0,0.25) 0 1px, transparent 1px 3px);
+}
+.menu-box { position: relative; z-index: 1; width: min(860px, 94vw); padding: 24px; }
+.menu-box h1 { font-size: clamp(32px, 6vw, 64px); margin: 6px 0; line-height: 1; letter-spacing: 4px; text-shadow: 0 0 12px rgba(61,255,122,0.5); }
+.menu-box h1 span { color: #fff; }
+.tag { color: var(--dim); margin-top: 4px; }
+.rec-dot { color: var(--red); animation: blink 1s steps(2) infinite; }
+.menu-cols { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; margin: 22px 0; }
+.menu-cols section { border: 1px solid #14402a; padding: 16px; background: rgba(0,20,10,0.6); }
+.menu-cols h2 { margin: 0 0 6px; color: #fff; letter-spacing: 3px; }
+.menu-cols p { color: var(--dim); min-height: 3em; font-size: 14px; }
+.menu-row { display: flex; flex-wrap: wrap; gap: 10px; margin: 10px 0; }
+#menu-status { margin-top: 10px; min-height: 1.2em; }
+
+/* ---------- Generic overlays ---------- */
+.overlay {
+  position: fixed; inset: 0; z-index: 30; display: flex; align-items: center; justify-content: center;
+  background: rgba(0,0,0,0.82);
+}
+.panel { border: 1px solid var(--green); background: #010805; padding: 24px 28px; max-width: 720px; width: 92vw; }
+.panel h1 { font-size: 48px; margin: 0 0 8px; letter-spacing: 6px; }
+.panel h2 { margin-top: 0; letter-spacing: 3px; }
+.panel h3 { color: #fff; margin: 14px 0 4px; }
+.panel ul { margin: 0; padding-left: 18px; color: var(--fg); line-height: 1.5; font-size: 14px; }
+#toast {
+  position: fixed; left: 50%; bottom: 40px; transform: translateX(-50%) translateY(20px);
+  background: #000; border: 1px solid var(--amber); color: var(--amber); padding: 10px 16px;
+  opacity: 0; transition: all 0.25s; z-index: 50; pointer-events: none; max-width: 80vw; text-align: center;
+}
+#toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+@keyframes blink { 50% { opacity: 0; } }
+
+/* ---------- Thief HUD (bodycam overlay) ---------- */
+#game { position: fixed; inset: 0; width: 100%; height: 100%; display: block; background: #000; }
+#hud-thief { position: fixed; inset: 0; pointer-events: none; z-index: 5; color: #e6fff0; text-shadow: 0 0 4px rgba(200,255,220,0.6); font-size: 18px; }
+#hud-rec { position: absolute; top: 4.5vh; left: 6vw; letter-spacing: 2px; }
+#hud-rec .blink { color: #ff3b3b; animation: blink 1s steps(2) infinite; }
+#hud-time { position: absolute; top: 4.5vh; right: 6vw; letter-spacing: 1px; }
+#hud-batt { position: absolute; bottom: 5vh; right: 6vw; font-size: 14px; opacity: 0.85; }
+.batt { display: inline-flex; gap: 2px; border: 1px solid #e6fff0; padding: 2px; margin-right: 6px; vertical-align: middle; position: relative; }
+.batt::after { content: ""; position: absolute; right: -4px; top: 4px; width: 3px; height: 6px; background: #e6fff0; }
+.batt i { width: 6px; height: 10px; background: #e6fff0; }
+#crosshair { position: absolute; left: 50%; top: 50%; width: 4px; height: 4px; margin: -2px; border-radius: 50%; background: rgba(230,255,240,0.5); }
+#hint {
+  position: absolute; left: 50%; bottom: 12vh; transform: translateX(-50%); white-space: pre-line; text-align: center;
+  font-size: 15px; background: rgba(0,0,0,0.55); padding: 8px 14px; opacity: 0; transition: opacity 0.4s;
+}
+#hint.show { opacity: 1; }
+#stamina { position: absolute; left: 50%; bottom: 7vh; width: 220px; height: 5px; margin-left: -110px; border: 1px solid rgba(230,255,240,0.6); }
+#stamina div { height: 100%; background: #e6fff0; }
+#stamina.empty div { background: #ff5a5a; }
+.overlay-text {
+  position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; pointer-events: auto;
+  background: rgba(0,0,0,0.5); font-size: 28px; letter-spacing: 6px; cursor: pointer;
+}
+
+/* ---------- Overseer terminal ---------- */
+#overseer {
+  position: fixed; inset: 0; z-index: 6; background: #02070d; color: #a8f0ff;
+  display: grid; grid-template-columns: 1fr 300px; grid-template-rows: 38px 1fr 210px;
+  grid-template-areas: "head head" "map cams" "bottom bottom";
+}
+#ov-head { grid-area: head; display: flex; align-items: center; gap: 22px; padding: 0 14px; border-bottom: 1px solid #12394a; font-size: 14px; }
+#ov-head .title { color: var(--cyan); letter-spacing: 2px; }
+#ov-code { color: #fff; font-size: 18px; letter-spacing: 3px; }
+#ov-head .status { margin-left: auto; color: var(--amber); }
+#ov-head .status.ok { color: var(--green); }
+#ov-head .status.bad { color: var(--red); }
+#ov-map { grid-area: map; position: relative; overflow: hidden; }
+#blueprint { position: absolute; inset: 0; }
+#ov-cams { grid-area: cams; display: flex; flex-direction: column; gap: 8px; padding: 8px; border-left: 1px solid #12394a; overflow: hidden; }
+.feed { position: relative; flex: 1 1 0; min-height: 0; border: 1px solid #1c4d5e; cursor: pointer; background: #000; }
+.feed canvas { display: block; width: 100%; height: 100%; object-fit: contain; image-rendering: pixelated; filter: contrast(1.15); }
+.feed.seen { border-color: var(--red); box-shadow: 0 0 10px rgba(255,77,77,0.6); }
+.feed.selected { outline: 1px solid #fff; }
+.feed-label { position: absolute; left: 6px; top: 4px; font-size: 11px; color: #fff; text-shadow: 0 0 2px #000; }
+.feed-rec { position: absolute; right: 6px; top: 4px; font-size: 11px; color: var(--red); animation: blink 1.2s steps(2) infinite; }
+#ov-bottom { grid-area: bottom; display: grid; grid-template-columns: 1.1fr 0.8fr 1fr 1.6fr; gap: 10px; padding: 8px 10px; border-top: 1px solid #12394a; min-height: 0; }
+#ov-bottom section { border: 1px solid #12394a; padding: 8px 10px; overflow: hidden; min-height: 0; display: flex; flex-direction: column; }
+#ov-bottom h3 { margin: 0 0 6px; font-size: 12px; color: var(--cyan); letter-spacing: 2px; font-weight: normal; }
+#ov-select-body .sel-name { color: #fff; margin-bottom: 4px; }
+#ov-select-body .btn { margin-top: 8px; }
+#ov-traps { gap: 8px; }
+#ov-traps .btn { width: 100%; }
+#icpt { width: 100%; flex: 1; min-height: 0; border: 1px solid #0b3a22; }
+#log { font-size: 12px; overflow-y: auto; line-height: 1.45; flex: 1; }
+#log .warn { color: var(--amber); }
+#overseer .scanlines {
+  position: absolute; inset: 0; pointer-events: none; z-index: 2;
+  background: repeating-linear-gradient(0deg, rgba(0,0,0,0.22) 0 1px, transparent 1px 3px);
+  animation: flickr 4s infinite;
+}
+@keyframes flickr { 0%, 100% { opacity: 0.9; } 50% { opacity: 1; } }
