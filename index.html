@@ -62,7 +62,8 @@
       <h3>THIEF</h3>
       <ul>
         <li><b>WASD</b> move · <b>Mouse</b> look · <b>Shift</b> sprint · <b>Ctrl</b> toggle crouch (or hold <b>C</b>)</li>
-        <li><b>F</b> flashlight · <b>N</b> night vision / colour · <b>E</b> pick up / drop loot · <b>O</b> settings · <b>Esc</b> release mouse · <b>F9</b> shadows on/off</li>
+        <li><b>F</b> flashlight · <b>N</b> night vision / colour · <b>G</b> throw a bottle · <b>E</b> interact (loot, keycard, hide, pick a lock) · <b>O</b> settings · <b>Esc</b> release mouse · <b>F9</b> shadows on/off</li>
+        <li>The loot is behind a <b>keycard</b> door in one of three rooms; the card is somewhere else. <b>Panic is your health</b>: maxed for 7 s and you collapse. Hide in lockers / under the desk to calm down. Locked doors can be <b>picked</b> (E). Avoid the <b>guard</b>.</li>
         <li><b>Night vision</b> sees in the dark without your flashlight (an invisible IR lamp), but drains its battery in 90 s. <b>Colour</b> mode is realistic, adapts its exposure slowly, and recharges the battery — but you'll need the flashlight, which cameras can see.</li>
         <li><b>Doors:</b> aim at a door, <b>hold left mouse</b> and move the mouse sideways. Move it <b>slowly</b> — fast doors creak and the Overseer hears them.</li>
         <li>Steal the <b>gold bar</b> (heavy: no flashlight, no sprint) or the <b>documents</b> from the VAULT and bring them back to the green <b>EXIT</b> zone.</li>
@@ -71,9 +72,9 @@
       <h3>OVERSEER</h3>
       <ul>
         <li>You can't see the thief. Watch the <b>camera feeds</b>, <b>sensor pings</b> and listen to the <b>AUDIO INTERCEPT</b>.</li>
-        <li>Click doors to lock them (8 s cooldown), lights and breakers to kill power, cameras to toggle them.</li>
-        <li>Traps: <b>ALARM</b>, <b>GAS VENT</b> (kills if the thief stays in the vent room 6 s), <b>LOCKDOWN</b> (all doors, 10 s, once).</li>
-        <li>Seal the thief in a room (every door locked) for 20 s to win.</li>
+        <li>Everything costs <b>POWER</b> (recharges): light 5, lock 10, breaker 15, tripwire 15, ping 20, guard 10, alarm 25, gas 40, lockdown 60.</li>
+        <li>Click a <b>room</b> to light it, <b>PING</b> it, <b>GAS</b> it (3 s warning, 5 s gas) or <b>SEND THE GUARD</b>. Click a <b>camera</b> to turn it or set it sweeping. Place <b>TRIPWIRES</b> across corridors.</li>
+        <li>You win if the guard catches them, the gas gets them, they're sealed in a room for 12 s, their <b>STRESS</b> stays maxed for 7 s, or security arrives at 6:00.</li>
       </ul>
       <button class="btn" id="btn-help-close">CLOSE</button>
     </div>
@@ -85,9 +86,20 @@
     <div id="hud-rec"><span class="blink">●</span> REC <span id="hud-mode">NV  IR ON</span></div>
     <div id="hud-time">----</div>
     <div id="hud-batt"><span class="batt"><i></i><i></i><i></i><i></i></span> <span id="hud-batt-pct">NV 100%</span><br><span class="dim-hud">BODYCAM-07</span></div>
+    <div id="hud-timer">SECURITY ETA --:--</div>
+    <div id="hud-inv"><span id="inv-key" class="hidden">▣ KEYCARD</span> <span id="inv-bottles">🍾 ×3</span></div>
     <div id="crosshair"></div>
+    <div id="prompt"></div>
     <div id="hint"></div>
     <div id="stamina" class="hidden"><div></div></div>
+    <div id="hide-overlay" class="hidden"></div>
+    <div id="collapse-warn" class="hidden">BREATHE</div>
+    <div id="lockpick" class="hidden">
+      <div id="lp-title">PICKING LOCK</div>
+      <div id="lp-bar"><div id="lp-zone"></div><div id="lp-needle"></div></div>
+      <div id="lp-pins"></div>
+      <div class="lp-help">SPACE / CLICK in the green zone · a miss scrapes loudly · move to cancel</div>
+    </div>
     <div id="lock-overlay" class="overlay-text hidden">
       <div>CLICK TO RESUME</div>
       <button class="btn" id="btn-pause-settings">SETTINGS</button>
@@ -102,18 +114,22 @@
       <button class="btn small-btn hidden" id="btn-copy">COPY INVITE LINK</button>
       <button class="btn small-btn" id="btn-ov-settings">SETTINGS</button>
       <span id="ov-status" class="status">OFFLINE</span>
-      <span id="ov-clock">T+00:00</span>
+      <span id="ov-alert">CALM</span>
+      <span id="ov-clock">SECURITY ETA 06:00</span>
     </header>
-    <div id="ov-map"><canvas id="blueprint"></canvas></div>
+    <div id="ov-map"><canvas id="blueprint"></canvas><div id="ov-banner">INTRUDER CONFIRMED</div></div>
     <div id="ov-cams"></div>
     <div id="ov-bottom">
       <section id="ov-select"><h3>SELECTED</h3><div id="ov-select-body"><p class="dim">Nothing selected.<br>Click a door, light, breaker or camera.</p></div></section>
-      <section id="ov-traps"><h3>COUNTERMEASURES</h3>
+      <section id="ov-traps"><h3>POWER <b id="power-val">40</b></h3>
+        <div class="meter"><div id="power-fill"></div></div>
         <button class="btn danger" id="trap-alarm">ALARM</button>
-        <button class="btn danger" id="trap-gas">GAS VENT</button>
         <button class="btn danger" id="trap-lockdown">LOCKDOWN ×1</button>
+        <button class="btn" id="trap-tripwire">TRIPWIRE</button>
       </section>
-      <section id="ov-audio"><h3>AUDIO INTERCEPT</h3><canvas id="icpt" width="300" height="90"></canvas><div id="icpt-status" class="dim small">NO CARRIER</div></section>
+      <section id="ov-audio"><h3>AUDIO INTERCEPT</h3><canvas id="icpt" width="300" height="70"></canvas>
+        <div class="stress-row"><span>STRESS</span><div class="meter"><div id="stress-fill"></div></div><b id="stress-val">0%</b></div>
+        <div id="icpt-status" class="dim small">NO CARRIER</div></section>
       <section id="ov-logwrap"><h3>EVENT LOG</h3><div id="log"></div></section>
     </div>
     <div class="scanlines"></div>
@@ -158,14 +174,48 @@
     </div>
   </div>
   <div id="endscreen" class="overlay hidden">
-    <div class="panel">
-      <h1></h1>
-      <p></p>
+    <div class="panel end-panel">
+      <div class="end-top">
+        <div>
+          <h1></h1>
+          <p></p>
+          <div id="match-score"></div>
+          <div id="stats"></div>
+        </div>
+        <canvas id="replay" width="560" height="230"></canvas>
+      </div>
       <p class="dim small" id="end-wait"></p>
+      <div id="lobby" class="hidden">
+        <button class="btn" id="btn-ready">READY</button>
+        <label class="check"><input type="checkbox" id="swap-toggle" checked> SWAP ROLES NEXT ROUND</label>
+        <span id="lobby-status" class="dim small"></span>
+      </div>
       <div class="menu-row">
-        <button class="btn hidden" id="btn-newround">NEW ROUND</button>
+        <button class="btn hidden" id="btn-newround">PLAY AGAIN</button>
         <button class="btn" id="btn-menu">BACK TO MENU</button>
       </div>
+    </div>
+  </div>
+
+  <!-- ======================= BRIEFING ======================= -->
+  <div id="briefing" class="overlay hidden">
+    <div class="panel brief-panel">
+      <div id="brief-step" class="dim small"></div>
+      <h2 id="brief-title"></h2>
+      <p id="brief-text"></p>
+      <div class="meter"><div id="brief-bar"></div></div>
+      <div class="dim small">CLICK / SPACE = next · ENTER = start</div>
+      <button class="btn" id="brief-skip">SKIP BRIEFING</button>
+    </div>
+  </div>
+
+  <!-- ======================= ROUND HAND-OFF (after a role swap) ======================= -->
+  <div id="handoff" class="overlay hidden">
+    <div class="panel">
+      <div class="dim small" id="handoff-round"></div>
+      <h1 id="handoff-role"></h1>
+      <p id="handoff-text"></p>
+      <button class="btn big" id="btn-handoff">CONTINUE</button>
     </div>
   </div>
   <div id="toast"></div>

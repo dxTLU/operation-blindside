@@ -21,7 +21,7 @@ import { MSG, CFG, TURN_SERVERS, PEER_SERVER } from './state.js';
 const PREFIX = 'blindside-';
 const ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // no 0/O or 1/I confusion
 
-function randomCode() {
+export function randomCode() {
   let s = '';
   for (let i = 0; i < 5; i++) s += ALPHABET[(Math.random() * ALPHABET.length) | 0];
   return s;
@@ -68,7 +68,7 @@ export class Net {
   // ---------------------------------------------------------------------------
   // HOST (Overseer)
   // ---------------------------------------------------------------------------
-  async host({ local = false } = {}) {
+  async host({ local = false, code: wanted = null } = {}) {
     this.role = 'host';
     if (local) return this._localStart('LOCAL');
     if (typeof window.Peer === 'undefined') {
@@ -77,7 +77,8 @@ export class Net {
     this.transport = 'peer';
     // Try a few codes in case one is already taken.
     for (let attempt = 0; attempt < 4; attempt++) {
-      const code = randomCode();
+      // A role swap asks for a specific code first (the other player joins it).
+      const code = attempt === 0 && wanted ? wanted : randomCode();
       try {
         await this._openPeer(PREFIX + code);
         this.code = code;

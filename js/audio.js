@@ -41,7 +41,10 @@ class AudioEngine {
     // Gentle limiter so stacked sounds never clip harshly.
     const comp = ctx.createDynamicsCompressor();
     comp.threshold.value = -10; comp.ratio.value = 8;
-    this.master.connect(comp).connect(ctx.destination);
+    // "Deafen" low-pass (wide open normally; sweeps down after an alarm blast)
+    this.deafLp = ctx.createBiquadFilter();
+    this.deafLp.type = 'lowpass'; this.deafLp.frequency.value = 20000;
+    this.master.connect(this.deafLp).connect(comp).connect(ctx.destination);
 
     // 2 s of white noise, reused by every noisy sound.
     const len = ctx.sampleRate * 2;
@@ -138,6 +141,7 @@ class AudioEngine {
   }
 
   placePanner(pn, pos) {
+    if (!Number.isFinite(pos.x) || !Number.isFinite(pos.z)) return;   // never feed NaN to Web Audio
     if (pn.positionX) {
       pn.positionX.value = pos.x; pn.positionY.value = pos.y ?? 1.2; pn.positionZ.value = pos.z;
     } else pn.setPosition(pos.x, pos.y ?? 1.2, pos.z);
@@ -181,25 +185,44 @@ class AudioEngine {
   // ---------------------------------------------------------------------------
 
   /** Footstep: short filtered noise burst + a soft low thump. */
-  footstep({ sprint = false, crouch = false } = {}) {
+  /**
+   * Footstep. surface: 'concrete' | 'metal' (grating rings) | 'tile' (sharp
+   * click) | 'carpet'. `pos` makes it positional (e.g. the guard's steps).
+   */
+  footstep({ sprint = false, crouch = false, surface = 'concrete', pos = null, vol: vScale = 1 } = {}) {
     if (!this.ready) return;
     const ctx = this.ctx, t = this.now;
+    const S = {
+      concrete: { lp: 900, thump: 1, ring: 0 },
+      metal:    { lp: 2600, thump: 0.6, ring: 1 },
+      tile:     { lp: 3200, thump: 0.5, ring: 0 },
+      carpet:   { lp: 450, thump: 0.8, ring: 0 },
+    }[surface] || { lp: 900, thump: 1, ring: 0 };
     const src = this.noise();
     const lp = ctx.createBiquadFilter();
     lp.type = 'lowpass';
-    lp.frequency.value = (crouch ? 350 : sprint ? 1600 : 900) * (0.85 + Math.random() * 0.3);
+    lp.frequency.value = S.lp * (crouch ? 0.4 : sprint ? 1.6 : 1) * (0.85 + Math.random() * 0.3);
     const g = ctx.createGain();
-    const vol = (crouch ? 0.08 : sprint ? 0.4 : 0.2) * (0.8 + Math.random() * 0.4);
-    this.env(g, vol, 0.005, 0.09);
-    const bus = this.out(null, crouch ? 0.25 : 0.6);
+    const vol = (crouch ? 0.08 : sprint ? 0.4 : 0.2) * (0.8 + Math.random() * 0.4) * vScale;
+    this.env(g, vol, 0.004, surface === 'tile' ? 0.05 : 0.09);
+    const bus = this.out(pos, crouch ? 0.25 : 0.6, pos ? { ref: 1.5, rolloff: 1.4 } : undefined);
     src.connect(lp).connect(g).connect(bus);
     src.start(t, Math.random() * 1.5, 0.15);
-    // Thump
+    // Thump (body weight)
     const o = ctx.createOscillator(); o.type = 'sine';
     o.frequency.setValueAtTime(90 + Math.random() * 20, t);
     o.frequency.exponentialRampToValueAtTime(45, t + 0.08);
-    const og = ctx.createGain(); this.env(og, vol * 0.8, 0.003, 0.08);
+    const og = ctx.createGain(); this.env(og, vol * 0.8 * S.thump, 0.003, 0.08);
     o.connect(og).connect(bus); o.start(t); o.stop(t + 0.12);
+    // Metal grating: a short inharmonic ring
+    if (S.ring) {
+      const base = 420 + Math.random() * 160;
+      [1, 2.71, 4.13].forEach((m, i) => {
+        const r = ctx.createOscillator(); r.type = 'sine'; r.frequency.value = base * m;
+        const rg = ctx.createGain(); this.env(rg, vol * 0.22 / (i + 1), 0.002, 0.25);
+        r.connect(rg).connect(bus); r.start(t); r.stop(t + 0.3);
+      });
+    }
   }
 
   /** Persistent creak voice; call creakUpdate(speed) every frame while dragging. */
@@ -442,6 +465,105 @@ class AudioEngine {
     og.gain.exponentialRampToValueAtTime(on ? 0.04 : 0.0001, t + (on ? 0.15 : 0.4));
     og.gain.exponentialRampToValueAtTime(0.0001, t + 0.6);
     o.connect(lp).connect(og).connect(bus); o.start(t); o.stop(t + 0.65);
+  }
+
+  /** Glass bottle smashing (positional). */
+  shatter(pos) {
+    if (!this.ready) return;
+    const t = this.now, bus = this.out(pos, 0.9, { ref: 2, rolloff: 0.9 });
+    for (let i = 0; i < 9; i++) {
+      const tt = t + Math.random() * 0.12 + (i > 5 ? 0.15 : 0);
+      const n = this.noise(); const bp = this.ctx.createBiquadFilter();
+      bp.type = 'bandpass'; bp.frequency.value = 3000 + Math.random() * 6000; bp.Q.value = 8;
+      const g = this.ctx.createGain(); this.env(g, 0.35, 0.001, 0.05 + Math.random() * 0.08, tt);
+      n.connect(bp).connect(g).connect(bus); n.start(tt, Math.random(), 0.15);
+    }
+    this.thud(0.25, 140, pos);
+  }
+
+  /** Radar / sonar sweep the Overseer fires into a room (positional). */
+  sonar(pos) {
+    if (!this.ready) return;
+    const t = this.now, bus = this.out(pos, 1.0, { ref: 3, rolloff: 0.7 });
+    const o = this.ctx.createOscillator(); o.type = 'sine';
+    o.frequency.setValueAtTime(1400, t); o.frequency.exponentialRampToValueAtTime(900, t + 0.6);
+    const g = this.ctx.createGain(); this.env(g, 0.12, 0.005, 0.9, t);
+    o.connect(g).connect(bus); o.start(t); o.stop(t + 1);
+  }
+
+  /** Ringing ears + muffled hearing after something loud. */
+  tinnitus(sec = 6) {
+    if (!this.ready) return;
+    const t = this.now;
+    const o = this.ctx.createOscillator(); o.type = 'sine'; o.frequency.value = 5200 + Math.random() * 600;
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(0.035, t + 0.3);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + sec);
+    o.connect(g).connect(this.ctx.destination);          // inside your head: bypasses the muffle
+    o.start(t); o.stop(t + sec + 0.1);
+    const f = this.deafLp.frequency;
+    f.cancelScheduledValues(t);
+    f.setValueAtTime(700, t + 0.05);
+    f.exponentialRampToValueAtTime(20000, t + sec * 0.8);
+  }
+
+  /** Digital "glitch" chirp (bodycam interference when a camera locks on). */
+  glitch() {
+    if (!this.ready) return;
+    const t = this.now;
+    for (let i = 0; i < 5; i++) {
+      const o = this.ctx.createOscillator(); o.type = 'square';
+      o.frequency.value = 800 + Math.random() * 3000;
+      const g = this.ctx.createGain(); this.env(g, 0.025, 0.001, 0.03, t + i * 0.035);
+      o.connect(g).connect(this.master); o.start(t + i * 0.035); o.stop(t + i * 0.035 + 0.05);
+    }
+  }
+
+  /** Keycard reader beeps: ok = two rising tones, else one low buzz. */
+  beep(ok = true, pos = null) {
+    if (!this.ready) return;
+    const t = this.now, bus = this.out(pos, 0.3);
+    (ok ? [1200, 1800] : [300]).forEach((f, i) => {
+      const o = this.ctx.createOscillator(); o.type = ok ? 'sine' : 'square'; o.frequency.value = f;
+      const g = this.ctx.createGain(); this.env(g, 0.08, 0.003, ok ? 0.09 : 0.25, t + i * 0.12);
+      o.connect(g).connect(bus); o.start(t + i * 0.12); o.stop(t + i * 0.12 + 0.3);
+    });
+  }
+
+  /** Lockpick: tick while working, clunk when a pin sets, scrape on failure. */
+  pick(kind = 'tick', pos = null) {
+    if (!this.ready) return;
+    const t = this.now, bus = this.out(pos, 0.3, { ref: 1 });
+    const n = this.noise(); const bp = this.ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.value = kind === 'set' ? 1800 : kind === 'fail' ? 900 : 4500; bp.Q.value = kind === 'fail' ? 1 : 6;
+    const g = this.ctx.createGain(); this.env(g, kind === 'fail' ? 0.4 : 0.15, 0.001, kind === 'fail' ? 0.25 : 0.03, t);
+    n.connect(bp).connect(g).connect(bus); n.start(t, Math.random(), 0.3);
+    if (kind === 'set') this.thud(0.15, 220, pos);
+    if (kind === 'fail') this.rattle(pos);
+  }
+
+  /** Camera pan motor (positional, short). */
+  whir(pos) {
+    if (!this.ready) return;
+    const t = this.now, bus = this.out(pos, 0.2, { ref: 1.5 });
+    const o = this.ctx.createOscillator(); o.type = 'sawtooth'; o.frequency.value = 180;
+    const lp = this.ctx.createBiquadFilter(); lp.type = 'bandpass'; lp.frequency.value = 900; lp.Q.value = 3;
+    const g = this.ctx.createGain(); this.env(g, 0.05, 0.02, 0.25, t);
+    o.connect(lp).connect(g).connect(bus); o.start(t); o.stop(t + 0.3);
+  }
+
+  /** Overseer UI klaxon (intruder confirmed). */
+  klaxon() {
+    if (!this.ready) return;
+    const t = this.now;
+    for (let i = 0; i < 3; i++) {
+      const o = this.ctx.createOscillator(); o.type = 'sawtooth';
+      o.frequency.setValueAtTime(520, t + i * 0.32); o.frequency.linearRampToValueAtTime(380, t + i * 0.32 + 0.28);
+      const g = this.ctx.createGain(); this.env(g, 0.07, 0.01, 0.27, t + i * 0.32);
+      o.connect(g).connect(this.master); o.start(t + i * 0.32); o.stop(t + i * 0.32 + 0.3);
+    }
   }
 
   /** Electronic chirp/whine of the night-vision tube switching on/off. */

@@ -1,16 +1,22 @@
 // =============================================================================
-// main.js — entry point. Handles the menu, picks a role and starts it.
+// main.js — entry point. Menu, role selection, match flow.
 //   HOST  -> Overseer (creates the room, is the authority)
 //   JOIN  -> Thief (enters the room code, or opens an invite link ?join=CODE)
-//   SOLO  -> Thief alone, no network (practice the look/doors/loot)
+//   SOLO  -> Thief alone, no network
 //   LOCAL -> two tabs of the same browser talk over BroadcastChannel
+//
+// Matches are best of 3. Between rounds the players can SWAP ROLES: the old
+// Thief re-hosts a room with a fresh code and the old Overseer joins it. That
+// happens with a page reload (?auto=host|join&code=…); the match score lives
+// in sessionStorage so it survives.
 // =============================================================================
 import { audio } from './audio.js';
-import { Net } from './net.js';
-import { toast, requestLock } from './state.js';
+import { Net, randomCode } from './net.js';
+import { MSG, toast, requestLock } from './state.js';
 import { Thief } from './thief.js';
 import { Overseer } from './overseer.js';
 import { settings, onSettings, initSettingsUI, openSettings } from './settings.js';
+import { newMatch, loadMatch, saveMatch, clearMatch, showBriefing } from './match.js';
 
 initSettingsUI();
 onSettings(s => audio.setVolume(s.volume));
@@ -18,8 +24,8 @@ onSettings(s => audio.setVolume(s.volume));
 function initAudio() { audio.init(); audio.setVolume(settings.volume); }
 
 const $ = id => document.getElementById(id);
+const params = new URLSearchParams(location.search);
 let game = null;          // the running Thief or Overseer
-let role = null;          // 'overseer' | 'thief' | 'solo'
 let net = null;
 const pending = [];       // messages that arrive before the game object exists
 
@@ -32,14 +38,22 @@ function showConnect(title, text, { begin = false, retry = false } = {}) {
   $('btn-retry').classList.toggle('hidden', !retry);
 }
 const hideConnect = () => $('connect-overlay').classList.add('hidden');
-const backToMenu = () => {
+
+/** Page URL keeping only "settings" params (peer server, TURN). */
+function baseUrl(extra = {}) {
+  const q = new URLSearchParams(location.search);
+  for (const k of ['join', 'auto', 'code']) q.delete(k);
+  for (const k in extra) q.set(k, extra[k]);
+  const qs = q.toString();
+  return location.pathname + (qs ? '?' + qs : '');
+}
+function backToMenu() {
   window.removeEventListener('beforeunload', guardUnload);
   net?.destroy();
-  // Drop ?join=... so the menu comes back clean.
-  location.href = location.pathname;
-};
+  clearMatch();
+  location.href = baseUrl();
+}
 $('btn-back').onclick = backToMenu;
-$('btn-menu').onclick = backToMenu;
 
 // Ask before closing/reloading the tab mid-game (catches a stray Ctrl+W).
 function guardUnload(e) { e.preventDefault(); e.returnValue = ''; }
@@ -49,15 +63,29 @@ function deliver(msg) {
   else pending.push(msg);
 }
 
+/** Show each role's briefing once per browser-tab session. */
+async function briefOnce(role) {
+  const k = 'blindside.brief.' + role;
+  try { if (sessionStorage.getItem(k)) return; sessionStorage.setItem(k, '1'); } catch { /* ignore */ }
+  await showBriefing(role);
+}
+
+/** Reload into the other role for the next round of the match. */
+function goTo(auto, code) {
+  window.removeEventListener('beforeunload', guardUnload);
+  setTimeout(() => { net?.destroy(); location.href = baseUrl({ auto, code }); }, 700);  // let the last messages flush
+}
+
 // =============================================================================
 // OVERSEER (host)
 // =============================================================================
-async function startOverseer({ local = false } = {}) {
-  initAudio();                  // user gesture: unlock audio
-  role = 'overseer';
+async function startOverseer({ local = false, code = null, continuing = false } = {}) {
+  initAudio();
   $('menu').classList.add('hidden');
   const status = $('ov-status');
   window.addEventListener('beforeunload', guardUnload);
+  const match = (continuing && loadMatch()) || newMatch();
+  saveMatch(match);
 
   net = new Net({
     onMessage: deliver,
@@ -77,20 +105,26 @@ async function startOverseer({ local = false } = {}) {
       game?.log('Audio bug carrier locked.', 'warn');
     },
   });
-  game = new Overseer({ net });
+  game = new Overseer({
+    net, match,
+    // Both players ready with SWAP ROLES on: hand the room over.
+    onNextRound: (m) => {
+      const next = local ? 'LOCAL' : randomCode();
+      net.send({ t: MSG.NEXT, swap: true, code: next, match: m });
+      game.log('Swapping roles… you are the THIEF next.', 'warn');
+      goTo('join', next);
+    },
+  });
+  game.onMenu = backToMenu;
   if (local) $('icpt-status').textContent = 'LOCAL TEST — SIMULATED BREATHING ONLY';
-
-  // End screen: the host can start a new round in the same room.
-  $('btn-newround').classList.remove('hidden');
-  $('btn-newround').onclick = () => game.newRound();
 
   const tryHost = async () => {
     try {
       showConnect('OPENING ROOM…', 'Contacting the PeerJS server.');
-      const code = await net.host({ local });
-      $('ov-code').textContent = local ? 'ROOM: LOCAL' : `ROOM CODE: ${code}`;
+      const got = await net.host({ local, code });
+      $('ov-code').textContent = local ? 'ROOM: LOCAL' : `ROOM CODE: ${got}`;
       if (!local) {
-        const link = `${location.origin}${location.pathname}?join=${code}${location.search.replace(/^\?/, '&').replace(/&?join=[^&]*/, '')}`;
+        const link = `${location.origin}${baseUrl({ join: got })}`;
         $('btn-copy').classList.remove('hidden');
         $('btn-copy').onclick = async () => {
           try { await navigator.clipboard.writeText(link); toast('Invite link copied.'); }
@@ -99,7 +133,8 @@ async function startOverseer({ local = false } = {}) {
       }
       hideConnect();
       game.log(local ? 'Local test room open. Open another tab → LOCAL TEST: THIEF TAB.' :
-        `Room open. Give the Thief this code: ${code}`, 'warn');
+        `Room open. Give the Thief this code: ${got}`, 'warn');
+      briefOnce('overseer');
     } catch (e) {
       showConnect('COULD NOT OPEN ROOM', `${e.message || e.type || e}. Check your connection and retry.`, { retry: true });
       $('btn-retry').onclick = tryHost;
@@ -111,14 +146,12 @@ async function startOverseer({ local = false } = {}) {
 // =============================================================================
 // THIEF (join)
 // =============================================================================
-async function startThief({ local = false } = {}) {
-  const code = local ? 'LOCAL' : $('code').value.trim().toUpperCase();
+async function startThief({ local = false, code: forced = null, continuing = false } = {}) {
+  const code = local ? 'LOCAL' : (forced || $('code').value.trim().toUpperCase());
   if (!local && !/^[A-Z0-9]{5}$/.test(code)) { toast('Enter the 5-character room code from the Overseer.'); return; }
-  initAudio();                  // user gesture: unlock audio
-  role = 'thief';
+  initAudio();
   $('menu').classList.add('hidden');
 
-  // Microphone (optional). In local mode there is no voice transport, skip it.
   if (!local) {
     showConnect('MICROPHONE', 'Allow microphone access so the Overseer can hear you… (headphones recommended)');
     const micOk = await audio.startMic();
@@ -139,12 +172,17 @@ async function startThief({ local = false } = {}) {
     },
   });
 
+  // After a role swap the new Overseer may still be opening the room: keep trying.
+  const deadline = performance.now() + (continuing ? 30000 : 0);
   const tryJoin = async () => {
     try {
-      showConnect('CONNECTING…', local ? 'Looking for the Overseer tab (open LOCAL TEST: OVERSEER TAB in another tab).' : `Joining room ${code}…`);
+      showConnect('CONNECTING…', local ? 'Looking for the Overseer tab (open LOCAL TEST: OVERSEER TAB in another tab).'
+        : continuing ? `Waiting for the new Overseer to open room ${code}…` : `Joining room ${code}…`);
       await net.join(code, { local });
       if (local) await waitFor(() => net.connected, 60000);
-      showConnect('CONNECTED', 'You are inside the perimeter. Find the VAULT, take the loot, get back to the EXIT.', { begin: true });
+      hideConnect();
+      await briefOnce('thief');
+      showConnect('CONNECTED', 'You are inside the perimeter. Find the keycard, take the loot, get back to the EXIT.', { begin: true });
       $('btn-begin').onclick = () => {
         hideConnect();
         window.addEventListener('beforeunload', guardUnload);
@@ -152,6 +190,7 @@ async function startThief({ local = false } = {}) {
         if (!local) net.callMic(audio.sendStream);
       };
     } catch (e) {
+      if (performance.now() < deadline) { setTimeout(tryJoin, 1500); return; }
       showConnect('COULD NOT CONNECT', e.message || String(e), { retry: true });
       $('btn-retry').onclick = tryJoin;
     }
@@ -173,7 +212,7 @@ async function autoReconnect(reason, local) {
       $('btn-begin').onclick = () => {
         hideConnect();
         game.onReconnect();
-        requestLock($('game'));
+        if (!game.over) requestLock($('game'));
       };
       return;
     } catch (e) {
@@ -200,6 +239,9 @@ function waitFor(cond, ms) {
 
 function beginThief(n) {
   game = new Thief({ net: n });
+  game.onMenu = backToMenu;
+  // Next round with swapped roles: I become the Overseer, hosting the new code.
+  game.onNext = m => { if (m.match) saveMatch(m.match); toast('Swapping roles… you are the OVERSEER next.', 3000); goTo('host', m.code); };
   while (pending.length) game.handleMessage(pending.shift());
   audio.startAmbience();
   requestLock($('game'));
@@ -212,26 +254,44 @@ $('btn-host').onclick = () => startOverseer();
 $('btn-join').onclick = () => startThief();
 $('btn-local-host').onclick = () => startOverseer({ local: true });
 $('btn-local-join').onclick = () => startThief({ local: true });
-$('btn-solo').onclick = () => {
+$('btn-solo').onclick = async () => {
   initAudio();
-  role = 'solo';
   $('menu').classList.add('hidden');
+  await briefOnce('thief');
   beginThief(null);
-  $('btn-newround').classList.remove('hidden');
   $('btn-newround').onclick = () => game.reset();
-  toast('Solo practice: no Overseer. Steal the loot and reach the EXIT.');
+  toast('Solo practice: no Overseer, no guard. Find the keycard, steal the loot, reach the EXIT.');
 };
 $('code').addEventListener('keydown', e => { if (e.key === 'Enter') startThief(); });
 $('btn-help').onclick = () => $('help').classList.remove('hidden');
+$('btn-help-close').onclick = () => $('help').classList.add('hidden');
 $('btn-settings').onclick = () => openSettings();
 $('btn-ov-settings').onclick = () => openSettings();
-$('btn-help-close').onclick = () => $('help').classList.add('hidden');
 
 // Invite links: ?join=CODE pre-fills the code.
-const invite = new URLSearchParams(location.search).get('join');
+const invite = params.get('join');
 if (invite) {
   $('code').value = invite.toUpperCase().slice(0, 5);
   $('menu-status').textContent = `Invite for room ${$('code').value} — click JOIN (THIEF).`;
+}
+
+// Role-swap hand-off: ?auto=host|join&code=… (a click is still needed to
+// unlock audio and the mouse, so show a CONTINUE card).
+const auto = params.get('auto');
+if (auto === 'host' || auto === 'join') {
+  const code = params.get('code') || '';
+  const local = code === 'LOCAL';
+  const m = loadMatch();
+  $('menu').classList.add('hidden');
+  $('handoff').classList.remove('hidden');
+  $('handoff-round').textContent = m ? `ROUND ${m.round} · BEST OF 3 · ${m.wins.A}–${m.wins.B}` : 'NEXT ROUND';
+  $('handoff-role').textContent = auto === 'host' ? 'YOU ARE NOW THE OVERSEER' : 'YOU ARE NOW THE THIEF';
+  $('handoff-text').textContent = auto === 'host' ? 'You run the building this round.' : 'You go in this round. Your mic will be live again.';
+  $('btn-handoff').onclick = () => {
+    $('handoff').classList.add('hidden');
+    if (auto === 'host') startOverseer({ local, code: local ? null : code, continuing: true });
+    else startThief({ local, code, continuing: true });
+  };
 }
 
 // Friendly warnings

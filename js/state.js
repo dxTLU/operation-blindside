@@ -22,6 +22,20 @@ export const MSG = {
   PING: 'ping',        // both ways every 2 s so we notice dropped connections
   RESTART: 'restart',  // Overseer -> Thief: start a new round (same room)
   FULL: 'full',        // Overseer -> extra Thief: room already has a Thief
+  // Added in the balance / depth update:
+  PICK: 'pick',        // Thief -> Overseer: id — lock picked open
+  KEYCARD: 'keycard',  // Thief -> Overseer: id — keycard used on a door
+  CAM: 'cam',          // Overseer -> Thief: id, yaw, on — camera turned / powered
+  TRIP: 'trip',        // Overseer -> Thief: {id, x0,z0,x1,z1} or {id, remove:true}
+  GUARD: 'guard',      // Overseer -> Thief: x,z,yaw,st,m (10x/sec)
+  GDOOR: 'gdoor',      // Overseer -> Thief: id — the guard opens a door
+  GAS: 'gas',          // Overseer -> Thief: room, phase ("warn" | "on" | "off")
+  SONAR: 'sonar',      // Overseer -> Thief: room — radar ping sweeps a room
+  TIMER: 'timer',      // Overseer -> Thief: left (seconds until security arrives)
+  END: 'end',          // Overseer -> Thief: round over {winner, reason, stats, path, match}
+  LOBBY: 'lobby',      // Overseer -> Thief: {ready:{overseer,thief}, swap, match}
+  READY: 'ready',      // Thief -> Overseer: ready (bool)
+  NEXT: 'next',        // Overseer -> Thief: start next round {swap, code, match}
 };
 
 // ---- Tuning -----------------------------------------------------------------
@@ -43,8 +57,16 @@ export const CFG = {
   STAMINA_DRAIN: 1 / 5, // full -> empty in 5 s
   STAMINA_REGEN: 0.2,   // per second
 
-  // Panic
-  PANIC_DECAY: 0.05,    // per second
+  // Panic = the Thief's health bar
+  PANIC_DECAY: 0.045,   // per second (halved when panic is high: adrenaline)
+  PANIC_CALM_DECAY: 0.11, // still/crouched in the dark, unseen
+  PANIC_HIDE_DECAY: 0.2,  // inside a hiding spot
+  COLLAPSE_LEVEL: 0.95, // at/above this...
+  COLLAPSE_TIME: 7,     // ...for this many seconds, the Thief collapses
+
+  // Thief tools
+  BOTTLES: 3,
+  PICK_PINS: 3,         // lockpicking: pins to set (~2 s each)
 
   // Doors
   DOOR_MAX_ANGLE: 100,  // degrees
@@ -53,14 +75,20 @@ export const CFG = {
   DOOR_DRAG_SENS: 0.18, // degrees per mouse pixel
 
   // Overseer
-  LOCK_COOLDOWN: 8,
-  ALARM_COOLDOWN: 10,
-  GAS_COOLDOWN: 15,
-  GAS_DURATION: 7,      // seconds the gas is active
-  GAS_KILL_TIME: 6,     // seconds in the vent room while gassed => caught
-  LOCKDOWN_DURATION: 10,
-  TRAPPED_KILL_TIME: 20,// seconds locked inside a room with no way out => caught
+  ROUND_TIME: 360,      // seconds until security arrives (Overseer wins)
+  POWER_MAX: 100,
+  POWER_START: 40,
+  POWER_REGEN: 2.2,     // per second (~45 s from empty to full)
+  COST: { light: 5, breaker: 15, lock: 10, alarm: 25, gas: 40, lockdown: 60, ping: 20, tripwire: 15, guard: 10 },
+  LOCK_RECHARGE: 4,     // a single door can't be re-locked for 4 s
+  GAS_WARN: 3,          // warning hiss before the gas
+  GAS_TIME: 5,          // seconds of gas
+  GAS_KILL: 4.6,        // seconds inside the gassed room => caught
+  LOCKDOWN_DURATION: 15,
+  SEALED_KILL_TIME: 12, // seconds locked in a room with no way out => caught
+  TRIPWIRES_MAX: 3,
   SENSOR_PING_TIME: 3,
+  MATCH_ROUNDS: 3,      // best of 3
 
   // Performance
   MAX_PIXEL_RATIO: 1.5,

@@ -26,13 +26,13 @@ export const layout = {
   // Rooms are rectangles [x0,z0] -> [x1,z1]. Used for labels, lighting rules,
   // "which room is the thief in" and the trapped-in-a-room rule.
   rooms: [
-    { id: 'entry',  name: 'ENTRY / EXTRACTION', x0: 0,  z0: 0, x1: 8,  z1: 8 , reverb: 'small' },
-    { id: 'corrA',  name: 'CORRIDOR A',         x0: 8,  z0: 2, x1: 24, z1: 6, corridor: true , reverb: 'corridor' },
-    { id: 'sec',    name: 'SECURITY OFFICE',    x0: 8,  z0: 6, x1: 16, z1: 14 , reverb: 'small' },
-    { id: 'server', name: 'SERVER ROOM',        x0: 16, z0: 6, x1: 24, z1: 14 , reverb: 'dead' },
-    { id: 'corrB',  name: 'CORRIDOR B',         x0: 24, z0: 2, x1: 40, z1: 6, corridor: true , reverb: 'corridor' },
-    { id: 'vent',   name: 'VENT ROOM',          x0: 24, z0: 6, x1: 32, z1: 14 , reverb: 'small' },
-    { id: 'vault',  name: 'VAULT',              x0: 32, z0: 6, x1: 40, z1: 14 , reverb: 'large' },
+    { id: 'entry',  name: 'ENTRY / EXTRACTION', x0: 0,  z0: 0, x1: 8,  z1: 8 , reverb: 'small' , floor: 'concrete' },
+    { id: 'corrA',  name: 'CORRIDOR A',         x0: 8,  z0: 2, x1: 24, z1: 6, corridor: true , reverb: 'corridor' , floor: 'concrete' },
+    { id: 'sec',    name: 'SECURITY OFFICE',    x0: 8,  z0: 6, x1: 16, z1: 14 , reverb: 'small' , floor: 'tile' },
+    { id: 'server', name: 'SERVER ROOM',        x0: 16, z0: 6, x1: 24, z1: 14 , reverb: 'dead' , floor: 'metal' },
+    { id: 'corrB',  name: 'CORRIDOR B',         x0: 24, z0: 2, x1: 40, z1: 6, corridor: true , reverb: 'corridor' , floor: 'concrete' },
+    { id: 'vent',   name: 'VENT ROOM',          x0: 24, z0: 6, x1: 32, z1: 14 , reverb: 'small' , floor: 'metal' },
+    { id: 'vault',  name: 'VAULT',              x0: 32, z0: 6, x1: 40, z1: 14 , reverb: 'large' , floor: 'concrete' },
   ],
 
   // Wall centre-lines. 'x' walls run along X at a fixed z; 'z' walls run along
@@ -77,11 +77,13 @@ export const layout = {
   ],
 
   // Security cameras. yaw = direction in the map plane (radians, 0 = east,
-  // PI/2 = south). fov in degrees. nv = has night vision.
+  // PI/2 = south). fov in degrees. nv = night-vision camera: sees in the dark
+  // up to nvRange, and sees the Thief's infrared lamp at full range.
+  // sweep = how far (radians) the Overseer can turn it either side of yaw.
   cameras: [
-    { id: 'C1', name: 'CAM 1 // CORRIDOR A', x: 8.4,  y: 2.9, z: 2.4,  yaw: 0.18,         fov: 60, range: 16, nv: false },
-    { id: 'C2', name: 'CAM 2 // CORRIDOR B', x: 39.6, y: 2.9, z: 2.4,  yaw: Math.PI - 0.18, fov: 60, range: 16, nv: false },
-    { id: 'C3', name: 'CAM 3 // VAULT (NV)', x: 39.6, y: 2.9, z: 13.6, yaw: -2.36,        fov: 70, range: 11, nv: true },
+    { id: 'C1', name: 'CAM 1 // CORRIDOR A',    x: 8.4,  y: 2.9, z: 2.4,  yaw: 0.18,           fov: 60, range: 16, nv: false, sweep: 0.55 },
+    { id: 'C2', name: 'CAM 2 // CORRIDOR B (NV)', x: 39.6, y: 2.9, z: 2.4,  yaw: Math.PI - 0.18, fov: 60, range: 16, nv: true, nvRange: 6, sweep: 0.55 },
+    { id: 'C3', name: 'CAM 3 // VAULT (NV)',    x: 39.6, y: 2.9, z: 13.6, yaw: -2.36,          fov: 70, range: 11, nv: true, nvRange: 6, sweep: 0.6 },
   ],
 
   // Sensors: 'motion' trips when the thief moves inside the radius,
@@ -92,12 +94,46 @@ export const layout = {
     { id: 'S3', name: 'SOUND: VAULT',       kind: 'sound',  x: 36, z: 9,  r: 6.0 },
   ],
 
-  vent: { id: 'gas', room: 'vent', x: 28, z: 10 },
+  // Ceiling gas vents: the Overseer can gas any room except the entry.
+  vents: [
+    { room: 'corrA',  x: 12, z: 4 },
+    { room: 'sec',    x: 14, z: 8.5 },
+    { room: 'server', x: 20, z: 8 },
+    { room: 'corrB',  x: 35, z: 4 },
+    { room: 'vent',   x: 28, z: 10 },
+    { room: 'vault',  x: 34.5, z: 9.5 },
+  ],
   alarm: { id: 'alarm', x: 16, z: 2.25 },
 
+  // Hiding spots. face = direction (radians, map yaw) the Thief looks out.
+  hides: [
+    { id: 'H1', type: 'locker', name: 'LOCKER', x: 0.45, z: 5.2,   face: 0 },
+    { id: 'H2', type: 'locker', name: 'LOCKER', x: 20.5, z: 2.45,  face: Math.PI / 2 },
+    { id: 'H3', type: 'locker', name: 'LOCKER', x: 30.5, z: 2.45,  face: Math.PI / 2 },
+    { id: 'H4', type: 'locker', name: 'LOCKER', x: 18.6, z: 13.55, face: -Math.PI / 2 },
+    { id: 'H5', type: 'locker', name: 'LOCKER', x: 31.55, z: 12.4, face: Math.PI },
+    { id: 'H6', type: 'desk',   name: 'UNDER DESK', x: 12, z: 12.6, face: -Math.PI / 2 },
+  ],
+
+  // The two loot items. Each round they spawn together in ONE of the loot
+  // rooms below; that room's door needs a KEYCARD hidden somewhere else.
   loot: [
-    { id: 'gold', name: 'GOLD BAR',  heavy: true,  x: 37.5, y: 0.8, z: 12.6 },
-    { id: 'docs', name: 'DOCUMENTS', heavy: false, x: 34.0, y: 0.9, z: 12.8 },
+    { id: 'gold', name: 'GOLD BAR',  heavy: true },
+    { id: 'docs', name: 'DOCUMENTS', heavy: false },
+  ],
+  lootRooms: [
+    { room: 'vault',  door: 'D6', gold: [37.5, 0.8, 12.6], docs: [34.0, 0.9, 12.8] },
+    { room: 'server', door: 'D3', gold: [20.2, 0.8, 13.3], docs: [22.0, 0.9, 13.3] },
+    { room: 'sec',    door: 'D2', gold: [15.2, 0.8, 9.5],  docs: [13.0, 0.78, 12.4] },
+  ],
+  // Possible keycard spots [x, y(surface height), z]; never in the loot room.
+  keySpots: [
+    { room: 'corrA',  at: [22.5, 0.9, 2.9] },
+    { room: 'corrB',  at: [26.2, 0.0, 5.5] },
+    { room: 'vent',   at: [26.0, 1.2, 13.0] },
+    { room: 'sec',    at: [10.8, 0.78, 12.7] },
+    { room: 'server', at: [16.7, 0.0, 7.0] },
+    { room: 'vault',  at: [38.8, 1.4, 9.0] },
   ],
 
   spawn: { x: 2.4, z: 2.4, yaw: -1.85 }, // facing the entry door (east)
@@ -107,6 +143,15 @@ export const layout = {
 // Handy lookups
 export const roomById = Object.fromEntries(layout.rooms.map(r => [r.id, r]));
 export const doorById = Object.fromEntries(layout.doors.map(d => [d.id, d]));
+export const hideById = Object.fromEntries(layout.hides.map(h => [h.id, h]));
+
+/** Host: roll this round's loot room + keycard spot. */
+export function rollRoundSetup() {
+  const L = layout.lootRooms[(Math.random() * layout.lootRooms.length) | 0];
+  const spots = layout.keySpots.filter(k => k.room !== L.room);
+  const key = spots[(Math.random() * spots.length) | 0];
+  return { lootRoom: L.room, door: L.door, gold: L.gold, docs: L.docs, key: key.at, keyRoom: key.room };
+}
 
 /** Which room contains point (x,z)? Returns the room object or null. */
 export function roomAt(x, z) {
@@ -232,6 +277,33 @@ export function segmentBlocked(ax, az, bx, bz, doorAngles = {}) {
     if (segIntersect(ax, az, bx, bz, s.x0, s.z0, s.x1, s.z1)) return true;
   }
   return false;
+}
+
+/** Distance from (x,z) along (dx,dz) to the nearest wall face (max `max`). */
+export function rayToWall(x, z, dx, dz, max = 8) {
+  let best = max;
+  for (const sgm of wallSegments()) {
+    // Treat each wall as its centre-line; subtract half thickness after.
+    const ex = sgm.x1 - sgm.x0, ez = sgm.z1 - sgm.z0;
+    const den = dx * ez - dz * ex;
+    if (Math.abs(den) < 1e-9) continue;
+    const t = ((sgm.x0 - x) * ez - (sgm.z0 - z) * ex) / den;
+    const u = ((sgm.x0 - x) * dz - (sgm.z0 - z) * dx) / den;
+    if (t > 0 && u >= -0.02 && u <= 1.02 && t < best) best = t;
+  }
+  return Math.max(0, best - WALL_T / 2);
+}
+
+/** Tripwire across the narrow way at (x,z): returns {x0,z0,x1,z1} or null. */
+export function tripwireAt(x, z) {
+  const room = roomAt(x, z);
+  if (!room || room.id === 'entry') return null;
+  const ex = rayToWall(x, z, 1, 0) + rayToWall(x, z, -1, 0);
+  const ez = rayToWall(x, z, 0, 1) + rayToWall(x, z, 0, -1);
+  // Stretch across whichever direction is narrower (corridor width, doorway…)
+  if (Math.min(ex, ez) > 5) return null;
+  if (ez <= ex) return { x0: x, z0: z - rayToWall(x, z, 0, -1), x1: x, z1: z + rayToWall(x, z, 0, 1) };
+  return { x0: x - rayToWall(x, z, -1, 0), z0: z, x1: x + rayToWall(x, z, 1, 0), z1: z };
 }
 
 function segIntersect(ax, ay, bx, by, cx, cy, dx, dy) {
@@ -454,8 +526,10 @@ export function buildWorld(scene, { shadows = true } = {}) {
   const camLensGeo = new THREE.CylinderGeometry(0.06, 0.06, 0.05, 12);
   const camLedMat = new THREE.MeshBasicMaterial({ color: 0xff0000 });
   world.camLedMat = camLedMat;
+  world.camGroups = {};
   for (const c of layout.cameras) {
     const g = new THREE.Group();
+    world.camGroups[c.id] = g;
     g.position.set(c.x, c.y, c.z);
     g.rotation.order = 'YXZ';
     g.rotation.y = Math.PI / 2 - c.yaw; // turn the group's +Z to point along yaw
@@ -467,6 +541,11 @@ export function buildWorld(scene, { shadows = true } = {}) {
     led.position.set(0.06, 0.06, 0.2); g.add(led);
     scene.add(g);
   }
+  /** Turn a security camera (map yaw, radians). */
+  world.setCameraYaw = (id, yaw) => {
+    const g = world.camGroups[id];
+    if (g) g.rotation.y = Math.PI / 2 - yaw;
+  };
 
   // ---- Sensors (small ceiling domes) ----
   const sensorGeo = new THREE.SphereGeometry(0.12, 10, 6, 0, Math.PI * 2, 0, Math.PI / 2);
@@ -477,16 +556,57 @@ export function buildWorld(scene, { shadows = true } = {}) {
     scene.add(m);
   }
 
-  // ---- Gas vent (big grille on the vent room floor-wall) ----
-  const ventGroup = new THREE.Group();
-  const ventFrame = cast(new THREE.Mesh(new THREE.BoxGeometry(1.4, 0.12, 1.4), darkMetal));
-  ventGroup.add(ventFrame);
-  for (let i = -3; i <= 3; i++) {
-    const slat = new THREE.Mesh(new THREE.BoxGeometry(1.3, 0.04, 0.06), metalMat);
-    slat.position.set(0, -0.07, i * 0.18); ventGroup.add(slat);
+  // ---- Gas vents (ceiling grilles, one per gas-able room) ----
+  const ventFrameGeo = new THREE.BoxGeometry(1.2, 0.1, 1.2), slatGeo = new THREE.BoxGeometry(1.1, 0.04, 0.05);
+  for (const v of layout.vents) {
+    const vg = new THREE.Group();
+    vg.add(new THREE.Mesh(ventFrameGeo, darkMetal));
+    for (let i = -3; i <= 3; i++) {
+      const slat = new THREE.Mesh(slatGeo, metalMat);
+      slat.position.set(0, -0.06, i * 0.15); vg.add(slat);
+    }
+    vg.position.set(v.x, WALL_H - 0.05, v.z);
+    scene.add(vg);
   }
-  ventGroup.position.set(layout.vent.x, WALL_H - 0.06, layout.vent.z);
-  scene.add(ventGroup);
+
+  // ---- Gas clouds (shown while a room is gassed) ----
+  const gasMat = new THREE.MeshBasicMaterial({ color: 0xc8ffb0, transparent: true, opacity: 0, depthWrite: false });
+  world.gasClouds = {};
+  for (const v of layout.vents) {
+    const r = roomById[v.room];
+    const m = new THREE.Mesh(new THREE.BoxGeometry(r.x1 - r.x0 - 0.4, WALL_H - 0.1, r.z1 - r.z0 - 0.4), gasMat.clone());
+    m.position.set((r.x0 + r.x1) / 2, WALL_H / 2, (r.z0 + r.z1) / 2);
+    m.visible = false;
+    scene.add(m);
+    world.gasClouds[v.room] = m;
+  }
+  /** level 0..1 haze in a room (0 hides it). */
+  world.setGas = (room, level) => {
+    const m = world.gasClouds[room];
+    if (!m) return;
+    m.visible = level > 0.01;
+    m.material.opacity = level * 0.22;
+  };
+
+  // ---- Hiding spots: lockers (with vent slits) and the desk ----
+  const lockerMat = new THREE.MeshStandardMaterial({ color: 0x3d4a4f, roughness: 0.6, metalness: 0.5 });
+  const slitGeo = new THREE.BoxGeometry(0.36, 0.018, 0.02);
+  for (const h of layout.hides) {
+    if (h.type !== 'locker') continue;
+    const g = new THREE.Group();
+    const body = cast(new THREE.Mesh(new THREE.BoxGeometry(0.6, 1.95, 0.55), lockerMat));
+    body.position.y = 0.975; g.add(body);
+    for (let i = 0; i < 5; i++) { // dark slits on the door
+      const sl = new THREE.Mesh(slitGeo, darkMetal);
+      sl.position.set(0, 1.45 + i * 0.05, 0.28); g.add(sl);
+    }
+    const handle = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.12, 0.03), metalMat);
+    handle.position.set(0.22, 1.0, 0.29); g.add(handle);
+    g.position.set(h.x, 0, h.z);
+    g.rotation.y = Math.PI / 2 - h.face; // door (+Z) faces out
+    scene.add(g);
+    colliders.push(makeBoxCollider(h.x, h.z, 0.32, 0.32));
+  }
 
   // ---- Dressing (reuses a few shared geometries) ----
   const unitBox = new THREE.BoxGeometry(1, 1, 1);
@@ -507,11 +627,15 @@ export function buildWorld(scene, { shadows = true } = {}) {
   addBox(crateMat, 30.5, 0, 7.2, 1.0, 1.0, 1.0);
   addBox(crateMat, 38.8, 0, 9.0, 1.2, 1.4, 1.6);
   addBox(crateMat, 22.5, 0, 2.9, 0.9, 0.9, 0.9);
-  // Vault plinths for the loot
-  addBox(darkMetal, 37.5, 0, 12.6, 1.0, 0.8, 0.8);
-  addBox(darkMetal, 34.0, 0, 12.8, 1.4, 0.9, 0.8);
-  // Security office: desk + monitor + chair
-  addBox(darkMetal, 12, 0, 12.6, 3.0, 0.78, 1.0);
+  // Plinths in EVERY possible loot room (so the empty ones don't give it away)
+  for (const L of layout.lootRooms) {
+    addBox(darkMetal, L.gold[0], 0, L.gold[2], 1.0, L.gold[1], 0.8);
+    if (L.room !== 'sec') addBox(darkMetal, L.docs[0], 0, L.docs[2], 1.4, L.docs[1], 0.8);
+  }
+  // Security office: desk (a real table you can hide under) + monitor + chair
+  addBox(darkMetal, 12, 0.72, 12.6, 3.0, 0.06, 1.0, false);
+  for (const [lx, lz] of [[10.6, 12.2], [13.4, 12.2], [10.6, 13.0], [13.4, 13.0]]) addBox(darkMetal, lx, 0, lz, 0.06, 0.72, 0.06, false);
+  colliders.push(makeBoxCollider(12, 12.6, 1.52, 0.52));
   const screenTex = (() => {
     const c = document.createElement('canvas'); c.width = 64; c.height = 48;
     const g = c.getContext('2d'); g.fillStyle = '#031'; g.fillRect(0, 0, 64, 48);
@@ -574,13 +698,87 @@ export function buildWorld(scene, { shadows = true } = {}) {
     const mesh = L.heavy
       ? new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.14, 0.2), goldMat)
       : new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.04, 0.24), docsMat);
-    mesh.position.set(L.x, L.y + (L.heavy ? 0.07 : 0.02), L.z);
     mesh.castShadow = shadows;
     mesh.userData.lootId = L.id;
     scene.add(mesh);
-    world.loot[L.id] = { def: L, mesh, state: 'home' };
+    world.loot[L.id] = { def: L, mesh, state: 'home', home: new THREE.Vector3() };
     world.lootMeshes.push(mesh);
   }
+
+  // ---- Keycard (hidden somewhere each round) + readers on loot-room doors ----
+  const cardMat = new THREE.MeshStandardMaterial({ color: 0xdddddd, roughness: 0.5, emissive: 0x113322 });
+  const keycard = new THREE.Mesh(new THREE.BoxGeometry(0.086, 0.004, 0.054), cardMat);
+  const stripe = new THREE.Mesh(new THREE.BoxGeometry(0.086, 0.005, 0.012), new THREE.MeshBasicMaterial({ color: 0x33ff88 }));
+  stripe.position.z = 0.015; keycard.add(stripe);
+  keycard.scale.setScalar(1.6);       // a bit bigger than life so it's findable
+  scene.add(keycard);
+  world.keycard = keycard;
+  world.readers = {};
+  for (const L of layout.lootRooms) {
+    const d = doorById[L.door];
+    const rm = new THREE.MeshBasicMaterial({ color: 0x333333 });
+    const reader = new THREE.Group();
+    reader.add(new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.16, 0.04), darkMetal));
+    const led = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.02, 0.045), rm); led.position.y = 0.05; reader.add(led);
+    // beside the door frame on the corridor side
+    const side = d.axis === 'x' ? { x: d.x + DOOR_W / 2 + 0.25, z: d.z - 0.17 } : { x: d.x - 0.17, z: d.z + DOOR_W / 2 + 0.25 };
+    reader.position.set(side.x, 1.3, side.z);
+    if (d.axis === 'z') reader.rotation.y = Math.PI / 2;
+    scene.add(reader);
+    world.readers[L.door] = rm;
+  }
+
+  /** Place this round's loot + keycard and arm the right keycard reader. */
+  world.setRound = (setup) => {
+    for (const id in world.loot) {
+      const L = world.loot[id], at = setup[id];
+      L.mesh.removeFromParent(); scene.add(L.mesh);
+      L.mesh.position.set(at[0], at[1] + (L.def.heavy ? 0.07 : 0.02), at[2]);
+      L.mesh.rotation.set(0, 0, 0); L.mesh.scale.setScalar(1);
+      L.home.copy(L.mesh.position);
+      L.state = 'home';
+    }
+    keycard.visible = true;
+    keycard.position.set(setup.key[0], setup.key[1] + 0.01, setup.key[2]);
+    keycard.rotation.set(0, Math.random() * 3, 0);
+    for (const id in world.readers) world.readers[id].color.set(id === setup.door ? 0xff2222 : 0x333333);
+    for (const id in world.doors) world.doors[id].keycard = id === setup.door;
+  };
+  world.setReaderOpen = (doorId) => { if (world.readers[doorId]) world.readers[doorId].color.set(0x22ff66); };
+  world.setRound(rollRoundSetup());   // a default until the host says otherwise
+
+  // ---- Tripwires (Overseer-placed IR laser beams across corridors) ----
+  world.tripwires = {};
+  const beamMat = new THREE.MeshBasicMaterial({ color: 0xff2020, transparent: true, opacity: 0.85 });
+  const emitterGeo = new THREE.BoxGeometry(0.08, 0.12, 0.08);
+  world.addTripwire = (tw) => {
+    world.removeTripwire(tw.id);
+    const g = new THREE.Group();
+    const len = Math.hypot(tw.x1 - tw.x0, tw.z1 - tw.z0);
+    const beam = new THREE.Mesh(new THREE.CylinderGeometry(0.004, 0.004, len, 4), beamMat.clone());
+    beam.rotation.z = Math.PI / 2;
+    const holder = new THREE.Group();
+    holder.add(beam);
+    holder.position.set((tw.x0 + tw.x1) / 2, 0.35, (tw.z0 + tw.z1) / 2);
+    holder.rotation.y = -Math.atan2(tw.z1 - tw.z0, tw.x1 - tw.x0);
+    g.add(holder);
+    for (const [ex, ez] of [[tw.x0, tw.z0], [tw.x1, tw.z1]]) {
+      const e = new THREE.Mesh(emitterGeo, darkMetal); e.position.set(ex, 0.35, ez); g.add(e);
+    }
+    scene.add(g);
+    world.tripwires[tw.id] = { def: tw, group: g, beam };
+  };
+  world.removeTripwire = (id) => {
+    const t = world.tripwires[id];
+    if (!t) return;
+    t.group.removeFromParent();
+    t.beam.geometry.dispose(); t.beam.material.dispose();
+    delete world.tripwires[id];
+  };
+  /** The beam is infrared: only clearly visible through night vision. */
+  world.setTripwireVisibility = (nv) => {
+    for (const id in world.tripwires) world.tripwires[id].beam.material.opacity = nv ? 0.9 : 0.06;
+  };
 
   // ---- Per-frame animation: light fades/flicker, alarm, blinking dots ----
   world.update = (dt, time) => {

@@ -30,7 +30,7 @@ To test online play on one machine, open two windows (not two tabs of one window
 
 ## Controls
 
-**Thief:** `WASD` move · mouse look · `Shift` sprint · `Ctrl` toggle crouch (or hold `C`) · `F` flashlight · `N` night vision / colour · `E` pick up/drop loot · `O` settings · `Esc` release the mouse (the pause screen has a SETTINGS button) · `F9` shadows on/off
+**Thief:** `WASD` move · mouse look · `Shift` sprint · `Ctrl` toggle crouch (or hold `C`) · `F` flashlight · `N` night vision / colour · `E` interact (loot, keycard, hide, pick a lock) · `G` throw a bottle · `SPACE` set a pin while picking · `O` settings · `Esc` release the mouse (the pause screen has a SETTINGS button) · `F9` shadows on/off
 
 **Doors:** aim at a door, **hold the left mouse button** and move the mouse sideways. Faster than about 60°/s it creaks and the Overseer gets a noise ping. Locked doors rattle.
 
@@ -82,12 +82,71 @@ For strict networks, add a TURN relay with `?turn=turn:HOST:3478&turnuser=USER&t
 
 ## Rules
 
-- **The Thief wins** by carrying any loot (gold bar or documents, both in the VAULT) into the green **EXIT** zone.
-- **The Overseer wins** if the Thief:
-  - stays in the **VENT ROOM** for 6 s while the gas is on, or
-  - spends 20 s in a room (not the entry) whose doors are all locked.
-- The gold bar takes two hands: no flashlight, no sprinting, 60% speed, and dropping it makes a loud noise.
-- **Panic** rises when your flashlight is in view of a camera, when a trap fires, when you run out of stamina, when a door locks behind you and when the lights die. More panic means more grain, a tighter vignette, a heartbeat, heavier breathing and a **louder mic for the Overseer**.
+A match is **best of 3 rounds**. Each round lasts at most **6:00**.
+
+**The Thief wins** by carrying any loot (the gold bar or the documents) into the green **EXIT** zone.
+
+**The Overseer wins** if:
+
+- the **guard** touches the Thief,
+- the Thief stays in a **gassed room** for about 4.6 s of the gas,
+- the Thief is **sealed** in a room (every door locked, not the entry) for **12 s**,
+- the Thief's **panic** (shown as STRESS on the Overseer's screen) stays at max for **7 s** and they collapse, or
+- the **security timer** runs out while the Thief is still inside.
+
+### The Thief
+
+- **Randomised vault:** each round the loot spawns in one of three rooms (vault, server room or security office), behind a door with a **red keycard reader**. The **keycard** is hidden in another room. Using the card turns the reader green, and the Overseer is told.
+- **Panic is your health.** It goes up with alarms (+30%, plus ringing ears), lights dying in your room (+20%), a door locking behind you (+30%), being shoved by a locking door (+25%), gas (+30%/s), the guard (seeing it +10–18%/s, being chased +35%/s), cameras on you and exhaustion. It comes down slowly, faster when you're still or crouched in the dark, and fastest when hiding. While something is scaring you, it won't calm.
+- **Hiding:** press `E` at a locker or the security desk. You can't move and only look out through the slits, but panic drains fast and cameras and motion sensors can't see you. The guard can, if it watched you go in.
+- **Lockpicking:** press `E` at a locked door. A needle sweeps across a bar; press `SPACE` or click in the green zone to set each of the 3 pins (about 5–8 s in total). A miss makes a loud scrape the Overseer hears, and a pin slips. Keycard readers can't be picked.
+- **Bottles (`G`):** you have 3. A thrown bottle smashes where it lands, and the Overseer hears glass breaking there. It also trips sound sensors and draws the guard. Use it as bait.
+- **The gold bar** takes two hands: no flashlight, no sprinting, 60% speed, and dropping it is loud.
+
+### The Overseer
+
+The Overseer has one **POWER** meter (max 100, starting at 40, refilling at about 2.2 per second). Every action costs power:
+
+| Action | Cost | Notes |
+|---|---|---|
+| Light on/off | 5 | Click the room |
+| Lock a door | 10 | The same door can't be re-locked for 4 s. A locking door **shoves** the Thief out of the doorway. Unlocking is free |
+| Send the guard | 10 | Click a room |
+| Circuit breaker | 15 | Kills or restores a group of lights |
+| Tripwire | 15 | Up to 3. Click TRIPWIRE, then a corridor. The beam is infrared, so the Thief sees it clearly only through night vision |
+| Ping | 20 | Radar sweep of a room. Shows contact if the Thief is moving or panicking there |
+| Alarm | 25 | |
+| Gas a room | 40 | 3 s of warning hiss (the Thief hears it), then 5 s of gas |
+| Lockdown | 60 | Once per round. Every door is sealed for 15 s |
+
+Turning cameras and switching on SWEEP are free.
+
+- **Cameras** can be turned (◀ ▶) or set to **SWEEP**. **Night-vision cameras** (Corridor B and the vault) see in the dark up to 6 m, and they see the Thief's **infrared lamp** at full range. That's the counter to night vision.
+- **The guard** is your avatar. It patrols, investigates noises (creaks, bottles, sprinting, picking a lock), and once it's suspicious enough it chases at a run. It sees farther in lit rooms and when the Thief's flashlight is on, and less far when they're crouched in the dark. It opens doors, even locked ones (it has keys). Its bodycam is the 4th feed.
+- **Fog of war:** the Thief appears on the map only when a camera or the guard sees them. Pings, sensors, tripwires, noise and the AUDIO INTERCEPT give you the rest.
+
+### Feel and feedback
+
+- **Thief:**
+  - The heartbeat jolts the camera, and the vignette pulses.
+  - After an alarm your ears ring and your hearing is muffled.
+  - Footsteps sound different on concrete, metal grating and tile.
+  - The bodycam glitches when a camera locks onto you.
+  - At max panic the view closes into a tunnel and BREATHE flashes on screen.
+- **Overseer:**
+  - Camera feeds zoom in and show TRACKING on a spotted Thief.
+  - A big **INTRUDER CONFIRMED** banner appears with a klaxon.
+  - The UI frame changes with the alert state: CALM, SUSPICIOUS (amber), INTRUDER (red).
+  - Log lines type themselves out.
+- **Both:** a score screen after every round (time, noise made, times spotted, power spent, locks picked, peak panic) with an animated **replay** of the Thief's path on the blueprint.
+
+### Rounds, lobby and role swap
+
+- **Briefing:** each role gets a short (~20 s) briefing the first time you play it; skip it with `ENTER`.
+- **Lobby:** after a round, both players click **READY**. The host decides **SWAP ROLES**, which is on by default.
+- **Without a swap,** the next round starts in the same room straight away.
+- **With a swap,** both pages reload into the other role: the old Thief opens a new room and the old Overseer joins it automatically. Each player clicks CONTINUE once (the browser needs a click to start audio and capture the mouse).
+- **Match score:** the best-of-3 score carries over between rounds. Once someone has won 2 rounds, READY starts a new match.
 
 ## Deploy to GitHub Pages
 
@@ -114,9 +173,13 @@ js/net.js       PeerJS + BroadcastChannel transport, mic call, heartbeat
 js/state.js     message types, tuning constants, helpers
 js/world.js     layout data + 3D world builder + collision
 js/thief.js     first-person controller, vision modes, battery, flashlight, doors, loot, panic
+js/thief_extras.js  hiding, bottles, keycard, lockpicking, guard view, tripwires, gas, timer, collapse
+js/guard.js     guard AI (nav grid + A*, patrol/investigate/chase) and its 3D model
+js/lockpick.js  lockpicking mini-game
+js/match.js     best-of-3 match state, briefings, score screen + replay, lobby
 js/hands.js     visible first-person hands (flashlight / documents / gold bar)
 js/settings.js  settings menu + saved preferences
-js/overseer.js  blueprint terminal, camera feeds, controls, win rules
+js/overseer.js  blueprint terminal, power, camera feeds, guard, controls, win rules
 js/postfx.js    bodycam shaders: night vision + colour, auto-exposure, motion blur
 js/audio.js     synthesized audio, HRTF 3D sound, room reverb, mic intercept
 ```
@@ -127,16 +190,25 @@ All messages are JSON `{ t, ...payload }`. The Overseer is the host and decides 
 
 | Type | Direction | Payload |
 |---|---|---|
-| `pos` | T → O (15/s) | `x,y,z,yaw,moving,sprinting,panic,fl` |
+| `pos` | T → O (15/s) | `x,y,z,yaw,moving,sprinting,panic,fl,h(hidden),ir(NV lamp)` |
 | `door` | T → O (≤10/s) | `id, angle` |
 | `lockDoor` | O → T | `id, locked` |
 | `light` | O → T | `id, on` |
-| `trap` | O → T | `id` (`alarm`/`gas`/`lockdown`) |
+| `trap` | O → T | `id` (`alarm`/`lockdown`) |
 | `loot` | T → O | `id, state` (`held`/`dropped`/`stolen`) |
 | `extract` | T → O | – |
-| `caught` | O → T | – |
+| `caught` | O → T | – (legacy; rounds now end with `end`) |
 | `sensor` | T → O | `id` (sensor), or `id, kind:"noise", x, z` for creaks/drops/footsteps |
 | `hello` / `welcome` | T → O / O → T | handshake; `welcome` carries `round, lights, locks, over` |
 | `restart` | O → T | `round` — new round in the same room |
 | `full` | O → T | room already has a Thief |
 | `ping` | both | heartbeat every 2 s |
+| `pick` / `keycard` | T → O | `id` — lock picked open / keycard used on a door |
+| `cam` | O → T | `id, yaw, on` — camera turned, swept or switched |
+| `trip` | O → T | `id, x0,z0,x1,z1` or `id, remove` — tripwires |
+| `guard` / `gdoor` | O → T | guard pose `x,z,yaw,st,m` (10 Hz) / the guard opens a door |
+| `gas` | O → T | `room, phase` (`warn` / `on` / `off`) |
+| `sonar` | O → T | `room` — ping sweep (the Thief hears it) |
+| `timer` | O → T | `left` — seconds until security arrives |
+| `end` | O → T | `winner, reason, stats, path, events, match` |
+| `lobby` / `ready` / `next` | both | ready-up, role swap, and the hand-off code for the next round |

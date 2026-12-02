@@ -13,12 +13,14 @@
 //   * Reacts to Overseer messages: lights, door locks, traps, caught.
 // =============================================================================
 import * as THREE from 'three';
-import { buildWorld, layout, resolveCircle, roomAt, doorById, doorHinge, doorDir, DOOR_W, segmentBlocked } from './world.js';
+import { buildWorld, layout, resolveCircle, roomAt, doorById, doorHinge, doorDir, DOOR_W, segmentBlocked, rollRoundSetup } from './world.js';
 import { BodycamFX } from './postfx.js';
 import { audio } from './audio.js';
 import { MSG, CFG, clamp, lerp, damp, toast, showEndScreen, requestLock } from './state.js';
 import { Hands } from './hands.js';
 import { settings, onSettings, QUALITY, openSettings, settingsOpen } from './settings.js';
+import { ThiefExtras } from './thief_extras.js';
+import { hideRoundEnd } from './match.js';
 
 const NV_DRAIN = 1 / 90;      // full battery lasts 90 s of night vision
 const NV_RECHARGE = 1 / 150;  // and takes 150 s to refill in colour mode
@@ -95,12 +97,14 @@ export class Thief {
     this.hintsShown = {};
 
     this._buildFlashlight();
+    this._initExtras();        // hiding, bottles, keycard, lockpick, guard… (thief_extras.js)
+    this._updateInv();
     this._bindInput();
     onSettings(s => this._applySettings(s));
     window.addEventListener('resize', () => this.onResize());
 
     document.getElementById('hud-thief').classList.remove('hidden');
-    this._hint('WASD move · SHIFT sprint · CTRL crouch (or hold C) · F flashlight · N night vision · E loot · O settings\nHold LEFT MOUSE on a door and move the mouse to swing it — slowly, or it creaks.', 9000);
+    this._hint('WASD move · SHIFT sprint · CTRL crouch · F flashlight · N night vision · E interact · G bottle · O settings\nHold LEFT MOUSE on a door and move the mouse to swing it — slowly, or it creaks.', 9000);
 
     this._loop = this._loop.bind(this);
     this.last = performance.now();
@@ -276,7 +280,9 @@ export class Thief {
       if (this.over || this.paused || settingsOpen()) return;
       this.keys[e.code] = true;
       if ((e.code === 'ControlLeft' || e.code === 'ControlRight') && !e.repeat) this.crouchToggle = !this.crouchToggle;
-      if (e.code === 'KeyF' && !e.repeat) this.toggleFlashlight();
+      if (e.code === 'Space' && this.picking) { e.preventDefault(); this.lockpick.attempt(); return; }
+      if (e.code === 'KeyF' && !e.repeat && !this.hidden) this.toggleFlashlight();
+      if (e.code === 'KeyG' && !e.repeat) this.throwBottle();
       if (e.code === 'KeyE' && !e.repeat) this.interact();
       if (e.code === 'KeyN' && !e.repeat) this.toggleVision();
       if (e.code === 'KeyO' && !e.repeat) this.openSettings();
@@ -293,6 +299,8 @@ export class Thief {
 
     this.canvas.addEventListener('mousedown', e => {
       if (e.button !== 0 || document.pointerLockElement !== this.canvas) return;
+      if (this.picking) { this.lockpick.attempt(); return; }
+      if (this.hidden) return;
       const id = this._doorUnderCrosshair();
       if (id) {
         this.grab = { id, samples: [] };
@@ -307,6 +315,12 @@ export class Thief {
       const sens = 0.0022 * settings.sensitivity;
       this.yaw -= e.movementX * sens;
       this.pitch = clamp(this.pitch - e.movementY * sens * (settings.invertY ? -1 : 1), -1.35, 1.35);
+      if (this.hidden) {   // peeking through the slits: limited look
+        const base = Math.atan2(-Math.cos(this.hidden.face), -Math.sin(this.hidden.face));
+        let d = this.yaw - base; d = Math.atan2(Math.sin(d), Math.cos(d));
+        this.yaw = base + clamp(d, -0.6, 0.6);
+        this.pitch = clamp(this.pitch, -0.35, 0.35);
+      }
     });
   }
 
@@ -404,13 +418,29 @@ export class Thief {
     // Must still be close and still be pointing at the door.
     const dist = Math.hypot(this.pos.x - door.collider.cx, this.pos.z - door.collider.cz);
     if (dist > CFG.DOOR_REACH + 0.8) { this._releaseDoor(); return; }
+    // Keycard reader: first use with the card turns it green (and tells the Overseer)
+    if (door.keycard && !door.locked && this.hasKey && !this.keyUsed[door.def.id]) {
+      this.keyUsed[door.def.id] = true;
+      this.world.setReaderOpen(door.def.id);
+      audio.beep(true, { x: door.def.x, y: 1.3, z: door.def.z });
+      this._send({ t: MSG.KEYCARD, id: door.def.id });
+      this._hint('ACCESS GRANTED.', 1500);
+    }
+    if (door.keycard && !this.hasKey && !door.locked) {
+      if (Math.abs(dx) > 2 && this.time - this.lastThud > 0.9) {
+        this.lastThud = this.time; this.rattle[door.def.id] = 0.2;
+        audio.beep(false, { x: door.def.x, y: 1.3, z: door.def.z });
+        this._hint('KEYCARD REQUIRED — the reader is red.', 2000);
+      }
+      return;
+    }
     if (door.locked) {
       if (Math.abs(dx) > 2) {
         this.rattle[door.def.id] = 0.25;
         if (this.time - this.lastThud > 0.7) {
           this.lastThud = this.time; audio.rattle({ x: door.collider.cx, y: 1.1, z: door.collider.cz });
           this._noise(door.collider.cx, door.collider.cz, 'rattle:' + door.def.id, 4);
-          if (!this.hintsShown.locked) { this.hintsShown.locked = true; this._hint('LOCKED. The Overseer controls the deadbolts.', 3000); }
+          if (!this.hintsShown.locked) { this.hintsShown.locked = true; this._hint('LOCKED. Press E to pick it (takes a few seconds).', 3000); }
         }
       }
       return;
@@ -464,7 +494,9 @@ export class Thief {
       let rattle = 0;
       if (this.rattle[id] > 0) { this.rattle[id] -= dt; rattle = Math.sin(this.time * 90) * 1.2; }
       if (door.locked && door.angle > 0) {
-        const inWay = Math.hypot(this.pos.x - door.def.x, this.pos.z - door.def.z) < 1.0;
+        const G = this.guardView;
+        const inWay = Math.hypot(this.pos.x - door.def.x, this.pos.z - door.def.z) < 1.0 ||
+          (G && Math.hypot(G.x - door.def.x, G.z - door.def.z) < 1.4);
         if (!inWay) {
           this.world.setDoorAngle(id, door.angle - 160 * dt);
           this.doorDirty.add(id);
@@ -492,7 +524,7 @@ export class Thief {
     if ((this.lastNoise[key] || -99) + cooldown > this.time) return;
     this.lastNoise[key] = this.time;
     // broadcast=false: only nearby SOUND sensors can pick it up (footsteps).
-    if (broadcast) this._send({ t: MSG.SENSOR, id: key, kind: 'noise', x: +x.toFixed(2), z: +z.toFixed(2) });
+    if (broadcast) { this._send({ t: MSG.SENSOR, id: key, kind: 'noise', x: +x.toFixed(2), z: +z.toFixed(2) }); this.stats.noise++; }
     this.noiseEvents.push({ x, z, t: this.time });
   }
 
@@ -502,7 +534,7 @@ export class Thief {
       if ((this.sensorCooldown[s.id] || 0) > this.time) continue;
       const d = Math.hypot(this.pos.x - s.x, this.pos.z - s.z);
       let trip = false;
-      if (s.kind === 'motion') trip = d < s.r && this.moving && !(this.crouching && this.vel.length() < 1.0);
+      if (s.kind === 'motion') trip = !this.hidden && d < s.r && this.moving && !(this.crouching && this.vel.length() < 1.0);
       else trip = (d < s.r && this.sprinting && this.moving) ||
         this.noiseEvents.some(n => Math.hypot(n.x - s.x, n.z - s.z) < s.r);
       if (trip) {
@@ -516,6 +548,7 @@ export class Thief {
   // Loot
   // ---------------------------------------------------------------------------
   interact() {
+    if (this._interactExtra()) return;       // hide / pick / keycard
     if (this.held) { this._drop(); return; }
     const fwd = new THREE.Vector3();
     this.camera.getWorldDirection(fwd);
@@ -523,7 +556,7 @@ export class Thief {
     let best = null, bestScore = 0.75;
     for (const id in this.world.loot) {
       const L = this.world.loot[id];
-      if (L.state === 'stolen' || L.state === 'held') continue;
+      if (L.state === 'stolen' || L.state === 'held' || !L.mesh.parent) continue;
       const to = L.mesh.position.clone().sub(eye);
       const dist = to.length();
       if (dist > 2.3) continue;
@@ -531,6 +564,7 @@ export class Thief {
       if (score > bestScore) { best = L; bestScore = score; }
     }
     if (!best) return;
+    this.events.push({ t: this.time, type: 'loot', x: this.pos.x, z: this.pos.z });
     this.held = best.def.id;
     best.state = 'held';
     // Put it in the visible hands.
@@ -572,7 +606,9 @@ export class Thief {
   _send(msg) { if (this.net) this.net.send(msg); }
 
   handleMessage(m) {
-    if (m.t === MSG.RESTART) { this.round = m.round; this.reset(); return; }
+    if (m.t === MSG.RESTART) { this.round = m.round; this.reset(); this._applySetup(m); return; }
+    if (m.t === MSG.NEXT) { this.onNext?.(m); return; }
+    if (this._handleExtra(m)) return;
     if (m.t === MSG.WELCOME) {
       // Missed a NEW ROUND while offline? Catch up first.
       if (this.round !== undefined && m.round !== undefined && m.round !== this.round) this.reset();
@@ -586,7 +622,8 @@ export class Thief {
         const st = this.world.loot[id].state;
         if (st !== 'home') this._send({ t: MSG.LOOT, id, state: st });
       }
-      if (m.over && !this.over) this._end(m.over === 'thief');
+      this._applySetup(m);
+      if (m.over && m.end && !this.over) this._roundEnd(m.end);
       return;
     }
     if (this.over) return;
@@ -596,13 +633,18 @@ export class Thief {
         this.world.setLight(m.id, !!m.on);
         const L = layout.lights.find(l => l.id === m.id);
         if (L && wasOn !== !!m.on) audio.clunk({ x: L.x, y: 2.8, z: L.z }, !!m.on);
-        if (wasOn && !m.on && this._nearRoomOf(m.id)) this.panic = Math.min(1, this.panic + 0.12);
+        if (wasOn && !m.on) {
+          const myRoom = roomAt(this.pos.x, this.pos.z);
+          if (myRoom && myRoom.id === L.room) this.panic = Math.min(1, this.panic + 0.2);   // lights die around you
+          else if (this._nearRoomOf(m.id)) this.panic = Math.min(1, this.panic + 0.1);
+        }
         break;
       }
       case MSG.LOCK: {
         const door = this.world.doors[m.id];
         if (!door) break;
         this.world.setDoorLocked(m.id, !!m.locked);
+        if (m.locked && this._shoveFromDoorway(door)) break;
         if (m.locked) {
           const dx = door.def.x - this.pos.x, dz = door.def.z - this.pos.z, dist = Math.hypot(dx, dz);
           audio.thud(0.6, 110, { x: door.def.x, y: 1.1, z: door.def.z }); // deadbolt shoots home
@@ -615,12 +657,9 @@ export class Thief {
       case MSG.TRAP:
         if (m.id === 'alarm') {
           this.alarmTime = 5; this.world.alarm.active = 5;
-          audio.alarm(5, { x: layout.alarm.x, y: 2.8, z: layout.alarm.z }); this.panic = Math.min(1, this.panic + 0.25);
-        } else if (m.id === 'gas') {
-          const v = layout.vent;
-          const d = Math.hypot(this.pos.x - v.x, this.pos.z - v.z);
-          audio.hiss(CFG.GAS_DURATION, 0.45, { x: v.x, y: 3, z: v.z });
-          if (d < 10) { this.gasTime = CFG.GAS_DURATION; this.panic = Math.min(1, this.panic + 0.3); }
+          audio.alarm(5, { x: layout.alarm.x, y: 2.8, z: layout.alarm.z }); this.panic = Math.min(1, this.panic + 0.3);
+          setTimeout(() => audio.tinnitus(6), 400);   // ringing ears + muffled hearing
+          this.kick += 0.03;
         } else if (m.id === 'lockdown') {
           audio.slam({ x: this.pos.x + 3, y: 1.5, z: this.pos.z }); this.panic = Math.min(1, this.panic + 0.3);
           this._hint('LOCKDOWN — every door is sealed.', 3000);
@@ -637,14 +676,44 @@ export class Thief {
     return l && Math.hypot(this.pos.x - l.x, this.pos.z - l.z) < 12;
   }
 
+  /** Extraction (the host confirms the win with an END message). */
   _end(won) {
     if (this.over) return;
-    this.over = true;
     audio.creakUpdate(0, 0, CFG.CREAK_SPEED);
     this._releaseDoor();
-    document.getElementById('end-wait').textContent = this.net ? 'Waiting for the Overseer to start a new round…' : '';
-    if (won) showEndScreen('EXTRACTED', 'You got out with the loot. THIEF WINS.');
-    else showEndScreen('SIGNAL LOST', 'The building got you. OVERSEER WINS.');
+    if (!this.net) { this._soloEnd(won, won ? 'You got out with the loot.' : 'Caught.'); return; }
+    this.over = true;
+    this._hint('EXTRACTING…', 3000);
+  }
+
+  /**
+   * A door locks while we stand in it: the slamming door shoves us out of
+   * the doorway (to whichever side we were on) and hurts.
+   */
+  _shoveFromDoorway(door) {
+    const d = door.def;
+    const nx = d.axis === 'x' ? 0 : 1, nz = d.axis === 'x' ? 1 : 0;   // door-plane normal
+    const along = d.axis === 'x' ? this.pos.x - d.x : this.pos.z - d.z;
+    const across = (this.pos.x - d.x) * nx + (this.pos.z - d.z) * nz;
+    if (Math.abs(along) > 0.95 || Math.abs(across) > 0.6) return false;
+    const side = across >= 0 ? 1 : -1;
+    this.pos.x = d.x * nx + (d.axis === 'x' ? this.pos.x : 0) + nx * side * 0.85;
+    this.pos.z = d.z * nz + (d.axis === 'z' ? this.pos.z : 0) + nz * side * 0.85;
+    if (d.axis === 'x') this.pos.x = clamp(this.pos.x, d.x - 0.6, d.x + 0.6);
+    else this.pos.z = clamp(this.pos.z, d.z - 0.6, d.z + 0.6);
+    const p = { x: this.pos.x, z: this.pos.z };
+    resolveCircle(p, CFG.PLAYER_RADIUS, this.world.colliders.filter(c => c !== door.collider));
+    this.pos.x = p.x; this.pos.z = p.z;
+    this.world.setDoorAngle(d.id, 0);
+    this.doorDirty.add(d.id);
+    this._releaseDoor();
+    this.vel.set(nx * side * 3, nz * side * 3);
+    this.kick += 0.05;
+    this.staticFx = Math.max(this.staticFx, 0.4);
+    this.panic = Math.min(1, this.panic + 0.25);
+    audio.thud(1.0, 55, { x: d.x, y: 1.2, z: d.z });
+    this._hint('THE DOOR SLAMS INTO YOU', 1500);
+    return true;
   }
 
   /** Link dropped: freeze the Thief until we reconnect. */
@@ -663,6 +732,8 @@ export class Thief {
 
   /** New round in the same room (Overseer pressed NEW ROUND). */
   reset() {
+    this._resetExtras();
+    hideRoundEnd();
     const s = layout.spawn;
     this.pos.set(s.x, 0, s.z);
     this.yaw = this.viewYaw = this.lightYaw = s.yaw;
@@ -674,14 +745,8 @@ export class Thief {
     this.sensorCooldown = {}; this.noiseEvents = []; this.lastNoise = {};
     for (const id in this.world.doors) { this.world.setDoorLocked(id, false); this.world.setDoorAngle(id, 0); }
     for (const id in this.world.lights) this.world.setLight(id, true);
-    for (const id in this.world.loot) {
-      const L = this.world.loot[id];
-      if (L.mesh.parent !== this.scene) { L.mesh.removeFromParent(); this.scene.add(L.mesh); }
-      L.mesh.position.set(L.def.x, L.def.y + (L.def.heavy ? 0.07 : 0.02), L.def.z);
-      L.mesh.rotation.set(0, 0, 0);
-      L.mesh.scale.setScalar(1);
-      L.state = 'home';
-    }
+    // Loot + keycard: a fresh random setup (the host's RESTART overrides it)
+    this.world.setRound(rollRoundSetup());
     this.held = null; this.flashOn = true; this.crouchToggle = false;
     this.mode = 0; this.nvBattery = 1; this.staticFx = 1;
     this.over = false; this.paused = false;
@@ -718,12 +783,12 @@ export class Thief {
 
     // ---- Movement input ----
     let ix = 0, iz = 0;
-    if (locked && !this.grab) {
+    if (locked && !this.grab && !this.hidden && !this.picking) {
       if (k.KeyW) iz -= 1; if (k.KeyS) iz += 1;
       if (k.KeyA) ix -= 1; if (k.KeyD) ix += 1;
     }
     const wantMove = ix !== 0 || iz !== 0;
-    this.crouching = this.crouchToggle || !!k.KeyC;
+    this.crouching = !this.hidden && (this.crouchToggle || !!k.KeyC);
     const canSprint = !this.heavy && !this.exhausted && !this.crouching;
     if (k.ShiftLeft || k.ShiftRight) this.crouchToggle = false; // sprinting stands you up
     this.sprinting = wantMove && canSprint && !!(k.ShiftLeft || k.ShiftRight) && iz < 0;
@@ -742,9 +807,12 @@ export class Thief {
     this.vel.x = lerp(this.vel.x, tx, acc);
     this.vel.y = lerp(this.vel.y, tz, acc);
 
-    const p = { x: this.pos.x + this.vel.x * dt, z: this.pos.z + this.vel.y * dt };
-    resolveCircle(p, CFG.PLAYER_RADIUS, this.world.colliders);
-    this.pos.x = p.x; this.pos.z = p.z;
+    if (this.hidden) this.vel.set(0, 0);
+    else {
+      const p = { x: this.pos.x + this.vel.x * dt, z: this.pos.z + this.vel.y * dt };
+      resolveCircle(p, CFG.PLAYER_RADIUS, this.world.colliders);
+      this.pos.x = p.x; this.pos.z = p.z;
+    }
     const hSpeed = this.vel.length();
     this.moving = hSpeed > 0.3;
 
@@ -772,13 +840,18 @@ export class Thief {
     const here = roomAt(this.pos.x, this.pos.z);
     if (here && here.reverb) audio.setRoom(here.reverb);
 
-    // ---- Panic ----
+    // ---- Panic (= health). Sources push it up; calm and darkness bring it down.
     let rise = 0;
-    if (this.exhausted) rise += 0.1;
-    if (this.flashOn && !this.heavy && this._inCameraView()) rise += this.panic < 0.6 ? 0.12 : 0;
-    if (this.gasTime > 0) rise += 0.12;
-    if (this._trappedFeeling()) rise += 0.06;
-    this.panic = clamp(this.panic + (rise - CFG.PANIC_DECAY) * dt, 0, 1);
+    if (this.exhausted) rise += 0.08;
+    if (this.inCamView) rise += this.panic < 0.85 ? 0.1 : 0;   // cameras alone can't kill you
+    if (this.gasTime > 0) rise += 0.3;
+    if (this._trappedFeeling()) rise += 0.08;
+    if (this.alarmTime > 0) rise += 0.05;
+    rise += this._guardFear();
+    let decay = this.hidden ? CFG.PANIC_HIDE_DECAY : this._isCalm() ? CFG.PANIC_CALM_DECAY : CFG.PANIC_DECAY;
+    decay *= 1 - 0.5 * this.panic;          // adrenaline: high panic fades slower
+    if (rise > 0) decay *= 0.3;             // can't calm down while something is scaring you
+    this.panic = clamp(this.panic + (rise - decay) * dt, 0, 1);
 
     // ---- Eye height, head-bob, footsteps ----
     this.eye = lerp(this.eye, this.crouching ? CFG.EYE_CROUCH : CFG.EYE_STAND, damp(10, dt));
@@ -789,7 +862,7 @@ export class Thief {
       const prev = this.bobPhase;
       this.bobPhase += dt * bobFreq;
       if (Math.floor(prev) !== Math.floor(this.bobPhase)) {
-        audio.footstep({ sprint: this.sprinting, crouch: this.crouching });
+        audio.footstep({ sprint: this.sprinting, crouch: this.crouching, surface: here?.floor || 'concrete' });
         if (this.sprinting) this._noise(this.pos.x, this.pos.z, 'steps', 0.6, false);
       }
     }
@@ -798,7 +871,10 @@ export class Thief {
     const bpm = 60 + this.panic * 90;
     const prevH = this.heartPhase;
     this.heartPhase += dt * bpm / 60;
-    if (Math.floor(prevH) !== Math.floor(this.heartPhase)) audio.heartbeat(Math.max(0, this.panic - 0.25) * 0.5);
+    if (Math.floor(prevH) !== Math.floor(this.heartPhase)) {
+      audio.heartbeat(Math.max(0, this.panic - 0.25) * 0.5);
+      if (this.panic > 0.4) this.kick += 0.012 * this.panic;   // heartbeat jolts the bodycam
+    }
     const hp = this.heartPhase % 1;
     this.pulse = Math.exp(-hp * 10) + 0.6 * Math.exp(-Math.max(0, hp - 0.16) * 12) * (hp > 0.16 ? 1 : 0);
 
@@ -816,6 +892,8 @@ export class Thief {
 
     this._updateDoors(dt);
     this._updateSensors();
+    this._updateExtras(dt);
+    if (this.over) return;
 
     // ---- Win check: inside extraction zone with loot ----
     const ex = layout.extraction;
@@ -834,6 +912,7 @@ export class Thief {
         x: +this.pos.x.toFixed(2), y: +this.eye.toFixed(2), z: +this.pos.z.toFixed(2),
         yaw: +this.yaw.toFixed(3), moving: this.moving, sprinting: this.sprinting,
         panic: +this.panic.toFixed(2), fl: this.flashOn && !this.heavy,
+        h: this.hidden ? 1 : 0, ir: this.mode === 0 ? 1 : 0,
       });
     }
 
@@ -857,16 +936,27 @@ export class Thief {
   }
 
   /** Is the Thief currently visible to any security camera (cone + line of sight)? */
+  /**
+   * Can a security camera see me right now? Same rules the Overseer uses:
+   * in the (rotating) cone, line of sight, and visible — lit room, my
+   * flashlight, or a night-vision camera (close range in the dark, or any
+   * range while my infrared lamp is on). Hidden = never. Solo: no cameras.
+   */
   _inCameraView() {
-    const angles = {};
-    for (const id in this.world.doors) angles[id] = this.world.doors[id].angle;
+    if (this.hidden || !this.net) return false;
+    const angles = this._doorAngles();
+    const room = roomAt(this.pos.x, this.pos.z);
+    const lit = room && layout.lights.some(l => l.room === room.id && this.world.lights[l.id].on);
+    const fl = this.flashOn && !this.heavy;
     for (const c of layout.cameras) {
+      if (!this.camOn[c.id]) continue;
       const dx = this.pos.x - c.x, dz = this.pos.z - c.z, d = Math.hypot(dx, dz);
       if (d > c.range) continue;
-      let diff = Math.atan2(dz, dx) - c.yaw;
+      let diff = Math.atan2(dz, dx) - this.camYaw[c.id];
       diff = Math.atan2(Math.sin(diff), Math.cos(diff));
       if (Math.abs(diff) > THREE.MathUtils.degToRad(c.fov / 2)) continue;
-      if (!segmentBlocked(c.x, c.z, this.pos.x, this.pos.z, angles)) return true;
+      if (segmentBlocked(c.x, c.z, this.pos.x, this.pos.z, angles)) continue;
+      if (lit || fl || (c.nv && (d < (c.nvRange || 6) || this.mode === 0))) return true;
     }
     return false;
   }
@@ -893,7 +983,14 @@ export class Thief {
     // sideways bob along the camera's right vector
     this.camera.position.x += Math.cos(this.viewYaw) * bobX;
     this.camera.position.z -= Math.sin(this.viewYaw) * bobX;
-    this.camera.rotation.set(this.viewPitch + idle, this.viewYaw, this.roll + bobX * 0.3);
+    if (this.hidden) {   // peering out of a locker / from under the desk
+      const h = this.hidden, off = h.type === 'desk' ? 0.35 : 0.08;
+      this.camera.position.set(h.x + Math.cos(h.face) * off, h.type === 'desk' ? 0.42 : 1.52, h.z + Math.sin(h.face) * off);
+    }
+    // Heartbeat / impact shake: a decaying jolt
+    this.kick *= Math.exp(-dt * 9);
+    const shake = this.kick * Math.sin(this.time * 47);
+    this.camera.rotation.set(this.viewPitch + idle + shake, this.viewYaw + shake * 0.4, this.roll + bobX * 0.3 + shake * 0.6);
     this.camera.updateMatrixWorld();
 
     // How fast the view is turning (drives motion blur)
@@ -914,6 +1011,7 @@ export class Thief {
       lagYaw: this.lightYaw - this.viewYaw, lagPitch: this.lightPitch - this.viewPitch,
       flashOn: on, heavy: !!this.heavy, docs: this.held === 'docs', reaching: !!this.grab,
       sprint: this.sprinting && this.moving, crouch: this.crouching,
+      visible: !this.hidden,
     });
     this.camera.updateMatrixWorld(true);
     // The beam comes out of the flashlight lens in the right hand.
@@ -963,6 +1061,7 @@ export class Thief {
       static: this.staticFx,
       motion: this.turnSpeed + (this.sprinting && this.moving ? 0.15 : 0),
       motionBlur: settings.motionBlur && this.quality.blur,
+      blackout: Math.min(1, this.collapse / CFG.COLLAPSE_TIME),
       panic: this.panic,
       pulse: this.pulse,
       blur: clamp(this.gasTime / 2, 0, 1),
@@ -970,3 +1069,7 @@ export class Thief {
     });
   }
 }
+
+// Hiding, bottles, keycard, lockpicking, guard view, tripwires, cameras, gas,
+// timer, collapse and round-end handling live in thief_extras.js.
+Object.assign(Thief.prototype, ThiefExtras);

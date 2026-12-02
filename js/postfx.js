@@ -134,11 +134,12 @@ const BodycamShader = {
     uFlash: { value: 0 },       // alarm
     uStatic: { value: 0 },      // mode-switch / battery-dying interference
     uGain: { value: 2.2 },      // night-vision gain
+    uBlackout: { value: 0 },    // 0..1 collapsing from panic: the world closes in
   },
   vertexShader: FULLSCREEN_VERT,
   fragmentShader: /* glsl */`
     uniform sampler2D tDiffuse;
-    uniform float uTime, uMode, uExposure, uPanic, uPulse, uBlur, uFlash, uStatic, uGain;
+    uniform float uTime, uMode, uExposure, uPanic, uPulse, uBlur, uFlash, uStatic, uGain, uBlackout;
     uniform vec2 uRes;
     varying vec2 vUv;
 
@@ -225,6 +226,11 @@ const BodycamShader = {
       float vig = 1.0 - smoothstep(0.35 - uPanic * 0.1, 1.05, d) * vigStrength;
       graded *= clamp(vig, 0.0, 1.0);
       graded *= 1.0 + uPulse * uPanic * 0.12;
+      // Collapse: tunnel vision closing in, throbbing with the heartbeat
+      if (uBlackout > 0.001) {
+        float tunnel = smoothstep(0.75 - uBlackout * 0.6 + uPulse * 0.06, 0.15, d);
+        graded *= mix(1.0, tunnel * (1.0 - uBlackout * 0.5), uBlackout);
+      }
 
       // Interference static (mode switch, dying battery)
       if (uStatic > 0.001) {
@@ -288,6 +294,7 @@ export class BodycamFX {
     u.uBlur.value = params.blur;
     u.uFlash.value = params.flash;
     u.uStatic.value = params.static || 0;
+    u.uBlackout.value = params.blackout || 0;
     this.composer.render(dt);
   }
 }
