@@ -247,7 +247,10 @@ export class Thief {
     const tmp = new THREE.Vector3();
     for (let i = 0; i < N; i++) {
       if (!this.dustInit) this._respawnDust(i, origin, dir);
-      // Slow drift
+      // Slow drift, plus the wake of the Thief walking through it
+      const wx = this.dustPos[i * 3] - this.pos.x, wz = this.dustPos[i * 3 + 2] - this.pos.z;
+      const wake = Math.max(0, 1 - Math.hypot(wx, wz) / 1.6) * 0.6 * dt;
+      this.dustPos[i * 3] += this.vel.x * wake; this.dustPos[i * 3 + 2] += this.vel.y * wake;
       this.dustPos[i * 3] += Math.sin(this.time * 0.3 + i) * 0.03 * dt;
       this.dustPos[i * 3 + 1] += (Math.sin(this.time * 0.2 + i * 1.7) * 0.02 - 0.01) * dt;
       this.dustPos[i * 3 + 2] += Math.cos(this.time * 0.25 + i * 0.7) * 0.03 * dt;
@@ -351,6 +354,7 @@ export class Thief {
       this.spot.shadow.map = null;
     }
     this.dust.geometry.setDrawRange(0, q.dust);
+    this.fx.setAO(q.ao, [this.cone]);
     this.camera.fov = s.fov;
     this.onResize();
   }

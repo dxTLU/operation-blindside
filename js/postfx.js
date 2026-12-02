@@ -20,6 +20,7 @@ import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { Pass, FullScreenQuad } from 'three/addons/postprocessing/Pass.js';
+import { GTAOPass } from 'three/addons/postprocessing/GTAOPass.js';
 import { damp } from './state.js';
 
 const FULLSCREEN_VERT = /* glsl */`
@@ -248,6 +249,7 @@ const BodycamShader = {
 export class BodycamFX {
   constructor(renderer, scene, camera) {
     this.renderer = renderer;
+    this.scene = scene; this.camera = camera;
     this.composer = new EffectComposer(renderer);
     this.composer.addPass(new RenderPass(scene, camera));
     this.meter = new MeterPass();
@@ -262,6 +264,35 @@ export class BodycamFX {
   }
 
   setPixelRatio(pr) { this.pixelRatio = pr; this.composer.setPixelRatio(pr); }
+
+  /**
+   * Ground-truth ambient occlusion (HIGH quality): contact shadows where
+   * walls meet floors, under furniture, in corners. `hide` lists transparent
+   * meshes (the torch cone) that must not write into the AO depth pass.
+   */
+  setAO(on, hide = []) {
+    if (on && !this.ao) {
+      const size = this.renderer.getDrawingBufferSize(new THREE.Vector2());
+      const ao = new GTAOPass(this.scene, this.camera, size.x, size.y);
+      ao.updateGtaoMaterial({ radius: 0.6, distanceExponent: 1.5, thickness: 1.0, scale: 1.0, samples: 12 });
+      ao.updatePdMaterial({ lumaPhi: 10, depthPhi: 2, normalPhi: 3, radius: 6, rings: 2, samples: 12 });
+      ao.blendIntensity = 0.85;
+      const render = ao.render.bind(ao);
+      ao.render = (...args) => {
+        const was = this.aoHide.map(o => o.visible);
+        this.aoHide.forEach(o => { o.visible = false; });
+        // GTAO draws its depth/normal pre-pass itself; restore visibility before the blend.
+        const restore = ao.restoreVisibility.bind(ao);
+        ao.restoreVisibility = () => { restore(); this.aoHide.forEach((o, i) => { o.visible = was[i]; }); };
+        render(...args);
+        ao.restoreVisibility = restore;
+      };
+      this.ao = ao;
+      this.composer.insertPass(ao, 1);
+    }
+    this.aoHide = hide;
+    if (this.ao) this.ao.enabled = !!on;
+  }
 
   setSize(w, h) {
     this.composer.setPixelRatio(this.pixelRatio);

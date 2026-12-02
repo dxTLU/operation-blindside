@@ -32,6 +32,7 @@
 // =============================================================================
 import * as THREE from 'three';
 import { CFG } from './state.js';
+import { buildDetails } from './details.js';
 
 export const WALL_H = 3.2;     // ceiling height
 export const WALL_T = 0.3;     // wall thickness
@@ -658,7 +659,57 @@ function makeConcreteTexture(size = 256, opts = {}) {
   tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.anisotropy = 4;
+  deriveSurfaceMaps(tex, c, opts);
   return tex;
+}
+
+/**
+ * Normal + roughness maps from the colour canvas, treating brightness as
+ * height: panel lines and tread become grooves/ridges that catch the
+ * flashlight, and dark stains read as slightly damp (glossier). They share
+ * the colour map's repeat/offset, so setting `tex.repeat` moves all three.
+ * Stored on tex.userData.normal / .rough.
+ */
+function deriveSurfaceMaps(tex, canvas, opts = {}) {
+  const size = canvas.width;
+  const src = canvas.getContext('2d').getImageData(0, 0, size, size).data;
+  const h = new Float32Array(size * size);
+  let mean = 0;
+  for (let i = 0; i < size * size; i++) { h[i] = (src[i * 4] + src[i * 4 + 1] + src[i * 4 + 2]) / 765; mean += h[i]; }
+  mean /= size * size;
+  const strength = opts.bump ?? 3;
+  const [lo, hi] = opts.rough ?? [0.55, 1];
+  const mk = () => { const c = document.createElement('canvas'); c.width = c.height = size; return c; };
+  const nc = mk(), rc = mk();
+  const nImg = nc.getContext('2d').createImageData(size, size), rImg = rc.getContext('2d').createImageData(size, size);
+  const at = (x, y) => h[((y + size) % size) * size + ((x + size) % size)];
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      // Sobel-ish gradient (canvas rows run opposite to +V)
+      const dx = (at(x + 1, y - 1) + 2 * at(x + 1, y) + at(x + 1, y + 1)) - (at(x - 1, y - 1) + 2 * at(x - 1, y) + at(x - 1, y + 1));
+      const dy = (at(x - 1, y + 1) + 2 * at(x, y + 1) + at(x + 1, y + 1)) - (at(x - 1, y - 1) + 2 * at(x, y - 1) + at(x + 1, y - 1));
+      let nx = -dx * strength, ny = dy * strength, nz = 1;
+      const l = Math.hypot(nx, ny, nz); nx /= l; ny /= l; nz /= l;
+      const i = (y * size + x) * 4;
+      nImg.data[i] = (nx * 0.5 + 0.5) * 255; nImg.data[i + 1] = (ny * 0.5 + 0.5) * 255; nImg.data[i + 2] = (nz * 0.5 + 0.5) * 255; nImg.data[i + 3] = 255;
+      const v = Math.min(1, Math.max(0, 0.6 + (h[y * size + x] - mean) * 4));
+      const r = (lo + (hi - lo) * v) * 255;
+      rImg.data[i] = rImg.data[i + 1] = rImg.data[i + 2] = r; rImg.data[i + 3] = 255;
+    }
+  }
+  nc.getContext('2d').putImageData(nImg, 0, 0); rc.getContext('2d').putImageData(rImg, 0, 0);
+  const wrap = t => { t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat = tex.repeat; t.offset = tex.offset; t.anisotropy = 4; return t; };
+  tex.userData.normal = wrap(new THREE.CanvasTexture(nc));
+  tex.userData.rough = wrap(new THREE.CanvasTexture(rc));
+}
+
+/** A MeshStandardMaterial using a procedural texture and its derived maps. */
+function surfaceMat(tex, params = {}) {
+  return new THREE.MeshStandardMaterial({
+    map: tex, normalMap: tex.userData.normal, roughnessMap: tex.userData.rough,
+    normalScale: new THREE.Vector2(params.normal ?? 1, params.normal ?? 1),
+    roughness: 1, metalness: 0, ...params.extra,
+  });
 }
 
 /** Make a box mesh whose UVs repeat every `tile` metres (so textures don't stretch). */
@@ -693,21 +744,21 @@ export function buildWorld(scene, { shadows = true } = {}) {
   const wallTex = makeConcreteTexture(256, { base: 96, panel: 128 });
   const floorTex = makeConcreteTexture(256, { base: 70, drips: false, panel: 64, grid: true });
   const ceilTex = makeConcreteTexture(128, { base: 50, drips: false, panel: 128 });
-  const wallMat = new THREE.MeshStandardMaterial({ map: wallTex, roughness: 0.9, metalness: 0.0 });
-  const floorMat = new THREE.MeshStandardMaterial({ map: floorTex, roughness: 0.85 });
-  const ceilMat = new THREE.MeshStandardMaterial({ map: ceilTex, roughness: 1 });
+  const wallMat = surfaceMat(wallTex, { normal: 0.8, extra: { roughness: 0.95 } });
+  const floorMat = surfaceMat(floorTex, { extra: { roughness: 0.9 } });
+  const ceilMat = surfaceMat(ceilTex, { normal: 0.6 });
   const metalMat = new THREE.MeshStandardMaterial({ color: 0x5a5f63, roughness: 0.5, metalness: 0.6 });
   const darkMetal = new THREE.MeshStandardMaterial({ color: 0x23272a, roughness: 0.6, metalness: 0.5 });
-  const crateMat = new THREE.MeshStandardMaterial({ color: 0x6b5a40, roughness: 0.95 });
+  const crateMat = surfaceMat(makeConcreteTexture(128, { base: 105, tint: [1.0, 0.82, 0.56], drips: false, panel: 128, lineWidth: 6, lineColor: 'rgba(60,45,25,0.5)', noise: 14, blotches: 8, rough: [0.85, 1], bump: 2 }));
   const doorMat = new THREE.MeshStandardMaterial({ color: 0x4c5458, roughness: 0.55, metalness: 0.4 });
   const fabricMat = new THREE.MeshStandardMaterial({ color: 0x4a5560, roughness: 1 });
-  const woodMat = new THREE.MeshStandardMaterial({ color: 0x5a4632, roughness: 0.8 });
+  const woodMat = surfaceMat(makeConcreteTexture(128, { base: 85, tint: [1.0, 0.78, 0.55], drips: false, panel: 32, lineWidth: 2, noise: 26, blotches: 12, rough: [0.6, 0.9], bump: 3 }));
   const lockerMat = new THREE.MeshStandardMaterial({ color: 0x3d4a4f, roughness: 0.6, metalness: 0.5 });
   // Floors that make each room readable at a glance
   const floorMats = {
-    tile: new THREE.MeshStandardMaterial({ map: makeConcreteTexture(256, { base: 120, drips: false, panel: 32, grid: true, noise: 18, blotches: 10 }), roughness: 0.6 }),
-    metal: new THREE.MeshStandardMaterial({ map: makeConcreteTexture(256, { base: 60, drips: false, panel: 64, grid: true, tread: true, tint: [0.95, 1, 1.08] }), roughness: 0.45, metalness: 0.5 }),
-    carpet: new THREE.MeshStandardMaterial({ map: makeConcreteTexture(256, { base: 55, drips: false, panel: 256, noise: 60, blotches: 15, tint: [0.75, 0.85, 1.1] }), roughness: 1 }),
+    tile: surfaceMat(makeConcreteTexture(256, { base: 120, drips: false, panel: 32, grid: true, noise: 18, blotches: 10, rough: [0.25, 0.7], bump: 4 })),
+    metal: surfaceMat(makeConcreteTexture(256, { base: 60, drips: false, panel: 64, grid: true, tread: true, tint: [0.95, 1, 1.08], rough: [0.3, 0.6], bump: 6 }), { extra: { metalness: 0.5 } }),
+    carpet: surfaceMat(makeConcreteTexture(256, { base: 55, drips: false, panel: 256, noise: 60, blotches: 15, tint: [0.75, 0.85, 1.1], rough: [0.9, 1], bump: 1.5 }), { normal: 0.5 }),
   };
 
   const cast = (m, castS = true, recv = true) => {
@@ -1381,6 +1432,11 @@ export function buildWorld(scene, { shadows = true } = {}) {
     }
   };
 
+  // ---- Set dressing (no gameplay effect) ----
+  const details = buildDetails(scene, layout, { wallSegments, WALL_H, WALL_T, mats: { metalMat, darkMetal }, shadows });
+  for (const id of details.faulty) if (world.lights[id]) world.lights[id].faulty = { t: 0, next: 2 + Math.random() * 4 };
+  world.exitSignMat = signMat;
+
   // ---- Blackout: every light dies (their on/off state is kept for later) ----
   world.blackout = false;
   world.setBlackout = (on) => { world.blackout = on; };
@@ -1400,8 +1456,15 @@ export function buildWorld(scene, { shadows = true } = {}) {
         l.lampMat.emissiveIntensity = 2 * l.level * flick * cut;
         if (k >= 1) l.fade = null;
       } else {
-        // Very subtle hum flicker on lit lamps
-        const f = l.on ? (Math.random() < 0.004 ? 0.4 : 1) : 0;
+        // Very subtle hum flicker on lit lamps; a faulty tube stutters in bursts.
+        let f = l.on ? (Math.random() < 0.004 ? 0.4 : 1) : 0;
+        const F = l.faulty;
+        if (F && l.on) {
+          F.t += dt;
+          if (F.t > F.next) { F.burst = 0.3 + Math.random() * 1.4; F.t = 0; F.next = 3 + Math.random() * 7; }
+          if (F.burst > 0) { F.burst -= dt; f = Math.random() < 0.5 ? 0.05 + Math.random() * 0.3 : 1; }
+          else f *= 0.85;   // a dying tube is a little dimmer
+        }
         l.light.intensity = l.base * l.level * f * cut;
         l.lampMat.emissiveIntensity = 2 * l.level * f * cut;
       }
@@ -1415,6 +1478,8 @@ export function buildWorld(scene, { shadows = true } = {}) {
       for (const l of world.alarm.lights) l.intensity = 0;
       world.alarm.mat.emissiveIntensity = 0.1;
     }
+    // Exit signs: battery-backed, so they stay on in a blackout, with a rare stutter.
+    world.exitSignMat.emissiveIntensity = Math.random() < 0.006 ? 0.3 : 1.5;
     camLedMat.color.setRGB(!world.blackout && Math.sin(time * 3) > 0.6 ? 1 : 0.15, 0, 0);
     // Server rack dots: toggle a few at random each frame (dark in a blackout)
     dots.visible = !world.blackout;

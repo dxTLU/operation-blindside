@@ -23,9 +23,9 @@ const DEFAULTS = {
 
 /** What each graphics preset changes. */
 export const QUALITY = {
-  low:    { label: 'LOW',    pixelRatio: 0.75, shadows: false, shadowSize: 512,  dust: 50,  blur: false },
-  medium: { label: 'MEDIUM', pixelRatio: 1.0,  shadows: true,  shadowSize: 1024, dust: 150, blur: true },
-  high:   { label: 'HIGH',   pixelRatio: 1.5,  shadows: true,  shadowSize: 2048, dust: 150, blur: true },
+  low:    { label: 'LOW',    pixelRatio: 0.75, shadows: false, shadowSize: 512,  dust: 50,  blur: false, ao: false },
+  medium: { label: 'MEDIUM', pixelRatio: 1.0,  shadows: true,  shadowSize: 1024, dust: 150, blur: true, ao: false },
+  high:   { label: 'HIGH',   pixelRatio: 1.5,  shadows: true,  shadowSize: 2048, dust: 150, blur: true, ao: true },
 };
 
 function load() {
