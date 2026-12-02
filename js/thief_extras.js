@@ -480,8 +480,12 @@ export const ThiefExtras = {
 
   _soloEnd(won, reason) {
     if (this.over) return;
-    this.stats.time = Math.round(this.time - (this.time0 || 0));
-    this._roundEnd({ winner: won ? 'thief' : 'overseer', reason, stats: this.stats, path: this.path, events: this.events,
+    const t0 = this.time0 || 0;
+    this.stats.time = Math.round(this.time - t0);
+    // The replay clock starts when the round went LIVE (like the host's).
+    const path = this.path.map(p => [p[0], p[1], +(p[2] - t0).toFixed(1), p[3]]);
+    const events = this.events.map(e => ({ ...e, t: e.t - t0 }));
+    this._roundEnd({ winner: won ? 'thief' : 'overseer', reason, stats: this.stats, path, events,
       score: this._soloScore(won), entrances: this.world.openEntrances });
   },
 

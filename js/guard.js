@@ -329,6 +329,13 @@ export class GuardBrain {
       // Walking the sweep route; at each hiding spot: stop, open it, look.
       if (!this.path.length) {
         const p = this.sweepPts[0];
+        // No route to this point (blocked off): skip it rather than "checking"
+        // a hiding spot from the far side of the building.
+        if (this.sweepHold <= 0 && Math.hypot(p.x - this.x, p.z - this.z) > 1.5) {
+          this.sweepPts.shift();
+          if (this.sweepPts.length) this.goTo(this.sweepPts[0].x, this.sweepPts[0].z);
+          return;
+        }
         if (this.sweepHold <= 0) {
           this.sweepHold = p.hide ? 1.4 : 0.9;
           if (p.face !== undefined) this.yaw = p.face;

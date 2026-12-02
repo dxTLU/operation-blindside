@@ -10,7 +10,7 @@
 //   await net.join('ABCDE');            // Thief
 //   net.send({ t: MSG.POS, ... });
 //   await net.reconnect();              // Thief, after a drop
-// onStatus(state, text): 'waiting' | 'connected' | 'disconnected' | 'error'
+// onStatus(state, text): 'waiting' | 'connected' | 'disconnected' | 'error' | 'full'
 //
 // Server/TURN can be overridden without editing code, via URL parameters:
 //   ?peerserver=my.host.com:9000/myapp   (self-hosted PeerJS server)
@@ -195,7 +195,7 @@ export class Net {
       this._localHello();
       await new Promise((res, rej) => {
         const t0 = performance.now();
-        const tick = () => this.connected ? res() : performance.now() - t0 > 8000 ? rej(new Error('No answer')) : setTimeout(tick, 200);
+        const tick = () => this.connected && this.welcomed ? res() : performance.now() - t0 > 8000 ? rej(new Error('No answer')) : setTimeout(tick, 200);
         tick();
       });
       return;
@@ -239,6 +239,7 @@ export class Net {
     this.bc.onmessage = ev => {
       const { from, msg } = ev.data || {};
       if (!msg || from === this.role) return; // ignore our own role's messages
+      if (msg.t === MSG.WELCOME) this.welcomed = true;
       if (!this.connected) this._markConnected();
       this._receive(msg);
     };
@@ -251,9 +252,19 @@ export class Net {
     return Promise.resolve(code);
   }
 
-  /** Keep saying hello until the host tab answers. */
+  /**
+   * Keep saying hello until the host tab answers with a WELCOME. Any other
+   * host message (a guard update, a ping) only proves the tab exists: if our
+   * first HELLO went out before it was listening, it never saw us.
+   */
   _localHello() {
-    const hello = () => { if (!this.connected && !this.destroyed) { this.send({ t: MSG.HELLO }); setTimeout(hello, 1000); } };
+    this.welcomed = false;
+    clearTimeout(this._helloTimer);
+    const hello = () => {
+      if (this.welcomed || this.destroyed) return;
+      this.send({ t: MSG.HELLO });
+      this._helloTimer = setTimeout(hello, 1000);
+    };
     hello();
   }
 
@@ -272,7 +283,7 @@ export class Net {
   }
 
   _markDisconnected(text) {
-    if (!this.connected) return;
+    if (!this.connected || this.destroyed) return;
     this.connected = false;
     clearInterval(this._pingTimer);
     this._pingTimer = null;
@@ -285,11 +296,12 @@ export class Net {
     if (typeof data === 'string') { try { msg = JSON.parse(data); } catch { return; } }
     if (!msg || typeof msg.t !== 'string') return;
     if (msg.t === MSG.PING) return;
-    if (msg.t === MSG.FULL) { this.onStatus('error', 'That room already has a Thief.'); return; }
+    if (msg.t === MSG.FULL) { this.onStatus('full', 'That room already has a Thief.'); return; }
     this.onMessage(msg);
   }
 
   send(msg) {
+    if (this.destroyed) return;
     if (this.transport === 'local') {
       this.bc?.postMessage({ from: this.role, msg });
     } else if (this.conn && this.conn.open) {
@@ -299,7 +311,9 @@ export class Net {
 
   destroy() {
     this.destroyed = true;
+    this.connected = false;
     clearInterval(this._pingTimer);
+    clearTimeout(this._helloTimer);
     this.bc?.close();
     this.peer?.destroy();
   }

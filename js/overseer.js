@@ -13,7 +13,7 @@
 import * as THREE from 'three';
 import {
   buildWorld, layout, roomAt, roomById, doorById, wallSegments, barSegments, losBlocked,
-  doorHinge, doorDir, DOOR_W, rollRoundSetup, tripwireAt, sealable, canReinforce,
+  doorHinge, doorDir, DOOR_W, rollRoundSetup, tripwireAt, sealable, canReinforce, exitDoorsOf,
 } from './world.js';
 import { audio } from './audio.js';
 import { MSG, CFG, clamp, lerp, damp, toast } from './state.js';
@@ -914,7 +914,7 @@ export class Overseer {
       }
       // Sealed: inside a room with no open way out (every door locked)
       if (sealable(room)) {
-        const doors = layout.doors.filter(d => d.rooms.includes(room.id));
+        const doors = exitDoorsOf(room.id);
         if (doors.length && doors.every(d => this.locks[d.id])) {
           this.sealedTime += dt;
           if (this.sealedTime >= CFG.SEALED_KILL_TIME) this._caught(`Sealed inside the ${room.name}.`, 'sealed');

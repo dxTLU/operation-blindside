@@ -156,6 +156,11 @@ export const ThiefPrep = {
       $('hud-timer').textContent = 'LOADOUT';
       return;
     }
+    if (this.phase !== 'prep') {      // no phase yet: waiting for the Overseer's WELCOME / RESTART
+      $('hud-timer').textContent = 'WAITING FOR THE OVERSEER…';
+      $('hud-timer').classList.remove('urgent');
+      return;
+    }
     // ---- PREP ----
     this.phaseLeft -= dt;
     if (!this.net && this.phaseLeft <= 0) { this._setPhase('live'); return; }

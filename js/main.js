@@ -161,6 +161,14 @@ async function startThief({ local = false, code: forced = null, continuing = fal
   net = new Net({
     onMessage: deliver,
     onStatus: (state, text) => {
+      if (state === 'full') {           // turned away: don't keep knocking
+        reconnecting = false;
+        net.destroy();
+        if (game) game.onDisconnect();
+        showConnect('ROOM FULL', `${text} Ask the Overseer for a new room code.`, { retry: true });
+        $('btn-retry').onclick = () => backToMenu();
+        return;
+      }
       if (state === 'disconnected' && game) {
         game.onDisconnect();
         autoReconnect(text, local);
@@ -179,7 +187,7 @@ async function startThief({ local = false, code: forced = null, continuing = fal
       showConnect('CONNECTING…', local ? 'Looking for the Overseer tab (open LOCAL TEST: OVERSEER TAB in another tab).'
         : continuing ? `Waiting for the new Overseer to open room ${code}…` : `Joining room ${code}…`);
       await net.join(code, { local });
-      if (local) await waitFor(() => net.connected, 60000);
+      if (local) await waitFor(() => net.connected && net.welcomed, 60000);
       hideConnect();
       await briefOnce('thief');
       showConnect('CONNECTED', 'Pick your kit and your way in, scout with the drone, then go: keycard → loot → any open exit.', { begin: true });

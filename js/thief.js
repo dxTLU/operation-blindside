@@ -13,7 +13,7 @@
 //   * Reacts to Overseer messages: lights, door locks, traps, caught.
 // =============================================================================
 import * as THREE from 'three';
-import { buildWorld, layout, resolveCircle, roomAt, doorHinge, doorDir, DOOR_W, losBlocked, rollRoundSetup, entranceById, exitAt, crawlAt } from './world.js';
+import { buildWorld, layout, resolveCircle, roomAt, doorHinge, doorDir, DOOR_W, losBlocked, rollRoundSetup, entranceById, exitAt, crawlAt, exitDoorsOf } from './world.js';
 import { BodycamFX } from './postfx.js';
 import { audio } from './audio.js';
 import { MSG, CFG, clamp, lerp, damp, toast, showEndScreen, requestLock } from './state.js';
@@ -1000,7 +1000,7 @@ export class Thief {
   _trappedFeeling() {
     const room = roomAt(this.pos.x, this.pos.z);
     if (!room) return false;
-    const doors = layout.doors.filter(d => d.rooms.includes(room.id));
+    const doors = exitDoorsOf(room.id);
     return doors.length > 0 && doors.every(d => this.world.doors[d.id].locked);
   }
 

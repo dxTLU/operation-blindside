@@ -142,8 +142,10 @@ export const OverseerExtras = {
       if (!this.connected) return;      // the clock waits for the Thief
       this.phaseLeft -= dt;
       this.loPanel?.setTimer(this.phaseLeft);
-      if (this.phaseLeft <= 0) {
-        if (!this.loadout.overseer) this.loPanel?.force();
+      if (this.phaseLeft <= 0 && !this.loadout.overseer) this.loPanel?.force();
+      // The Thief's own clock locks in their picks at 0 too: give that message
+      // a moment to arrive before falling back to the default kit.
+      if (this.phaseLeft <= -2) {
         if (!this.loadout.thief) {     // the Thief never answered: defaults
           this.loadout.thief = DEFAULT_LOADOUT.thief.slice();
           this.thiefEntrance = 'main';

@@ -354,6 +354,8 @@ export function exitAt(x, z, openIds) {
 
 /** Doors of a room. */
 export const doorsOf = id => layout.doors.filter(d => d.rooms.includes(id));
+/** Doors that lead OUT of a room (not internal ones like the vault gate). */
+export const exitDoorsOf = id => layout.doors.filter(d => d.rooms.includes(id) && d.rooms.some(r => r !== id));
 
 /** Can a thief be "sealed" in this room (all doors locked, no other way out)? */
 export function sealable(room) {
@@ -363,7 +365,7 @@ export function sealable(room) {
       : (o.at === room.x0 || o.at === room.x1) && o.from < room.z1 && o.to > room.z0;
     return onEdge;
   });
-  return !hasOpening && doorsOf(room.id).length > 0;
+  return !hasOpening && exitDoorsOf(room.id).length > 0;
 }
 
 /**
@@ -373,7 +375,7 @@ export function sealable(room) {
 export function canReinforce(id) {
   const d = doorById[id];
   if (!d || d.bars) return false;
-  return d.rooms.every(r => roomById[r].corridor || doorsOf(r).length > 1);
+  return d.rooms.every(r => roomById[r].corridor || exitDoorsOf(r).length > 1);
 }
 
 // -----------------------------------------------------------------------------
