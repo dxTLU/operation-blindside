@@ -60,7 +60,7 @@
       <h2>HOW TO PLAY</h2>
       <h3>THIEF</h3>
       <ul>
-        <li><b>WASD</b> move · <b>Mouse</b> look · <b>Shift</b> sprint · <b>Ctrl / C</b> crouch</li>
+        <li><b>WASD</b> move · <b>Mouse</b> look · <b>Shift</b> sprint · <b>Ctrl</b> toggle crouch (or hold <b>C</b>)</li>
         <li><b>F</b> flashlight · <b>E</b> pick up / drop loot · <b>Esc</b> release mouse · <b>F9</b> shadows on/off</li>
         <li><b>Doors:</b> aim at a door, <b>hold left mouse</b> and move the mouse sideways. Move it <b>slowly</b> — fast doors creak and the Overseer hears them.</li>
         <li>Steal the <b>gold bar</b> (heavy: no flashlight, no sprint) or the <b>documents</b> from the VAULT and bring them back to the green <b>EXIT</b> zone.</li>
@@ -94,6 +94,7 @@
     <header id="ov-head">
       <span class="title">BLINDSIDE // FACILITY CONTROL</span>
       <span id="ov-code"></span>
+      <button class="btn small-btn hidden" id="btn-copy">COPY INVITE LINK</button>
       <span id="ov-status" class="status">OFFLINE</span>
       <span id="ov-clock">T+00:00</span>
     </header>
@@ -128,7 +129,11 @@
     <div class="panel">
       <h1></h1>
       <p></p>
-      <button class="btn" onclick="location.reload()">BACK TO MENU</button>
+      <p class="dim small" id="end-wait"></p>
+      <div class="menu-row">
+        <button class="btn hidden" id="btn-newround">NEW ROUND</button>
+        <button class="btn" id="btn-menu">BACK TO MENU</button>
+      </div>
     </div>
   </div>
   <div id="toast"></div>

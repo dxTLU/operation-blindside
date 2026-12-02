@@ -1,7 +1,7 @@
 // =============================================================================
 // net.js — networking wrapper.
-//   * 'peer'  transport: PeerJS (WebRTC) through the free public PeerJS cloud.
-//               DataConnection for game messages, MediaConnection for the mic.
+//   * 'peer'  transport: PeerJS (WebRTC). DataConnection for game messages,
+//               MediaConnection for the Thief's microphone (Thief -> Overseer).
 //   * 'local' transport: BroadcastChannel — two tabs of the same browser.
 //               Handy for testing without internet (no mic audio).
 // Usage:
@@ -9,9 +9,14 @@
 //   const code = await net.host();      // Overseer
 //   await net.join('ABCDE');            // Thief
 //   net.send({ t: MSG.POS, ... });
-// onStatus(state, text): state = 'waiting' | 'connected' | 'disconnected' | 'error'
+//   await net.reconnect();              // Thief, after a drop
+// onStatus(state, text): 'waiting' | 'connected' | 'disconnected' | 'error'
+//
+// Server/TURN can be overridden without editing code, via URL parameters:
+//   ?peerserver=my.host.com:9000/myapp   (self-hosted PeerJS server)
+//   ?turn=turn:turn.example.com:3478&turnuser=USER&turnpass=PASS
 // =============================================================================
-import { MSG, CFG, TURN_SERVERS } from './state.js';
+import { MSG, CFG, TURN_SERVERS, PEER_SERVER } from './state.js';
 
 const PREFIX = 'blindside-';
 const ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // no 0/O or 1/I confusion
@@ -22,16 +27,31 @@ function randomCode() {
   return s;
 }
 
-const PEER_OPTIONS = {
-  debug: 1,
-  config: {
-    iceServers: [
-      { urls: 'stun:stun.l.google.com:19302' },
-      { urls: 'stun:global.stun.twilio.com:3478' },
-      ...TURN_SERVERS,
-    ],
-  },
-};
+/** Build PeerJS options from state.js constants + optional URL parameters. */
+function peerOptions() {
+  const q = new URLSearchParams(location.search);
+  const iceServers = [
+    { urls: 'stun:stun.l.google.com:19302' },
+    { urls: 'stun:global.stun.twilio.com:3478' },
+    ...TURN_SERVERS,
+  ];
+  if (q.get('turn')) {
+    iceServers.push({ urls: q.get('turn'), username: q.get('turnuser') || '', credential: q.get('turnpass') || '' });
+  }
+  const opts = { debug: 1, config: { iceServers } };
+  // Custom signalling server: state.js PEER_SERVER, or ?peerserver=host:port/path
+  let server = PEER_SERVER ? { ...PEER_SERVER } : null;
+  const qs = q.get('peerserver');
+  if (qs) {
+    const m = qs.match(/^([^:/]+)(?::(\d+))?(\/.*)?$/);
+    if (m) {
+      const isLocal = /^(localhost|127\.|192\.168\.|10\.)/.test(m[1]);
+      server = { host: m[1], port: +(m[2] || (isLocal ? 9000 : 443)), path: m[3] || '/', secure: q.get('secure') ? q.get('secure') === '1' : !isLocal };
+    }
+  }
+  if (server) Object.assign(opts, server);
+  return opts;
+}
 
 export class Net {
   constructor({ onMessage = () => {}, onStatus = () => {}, onStream = () => {} } = {}) {
@@ -42,6 +62,7 @@ export class Net {
     this.lastHeard = 0;
     this.role = null;
     this.transport = null;
+    this.destroyed = false;
   }
 
   // ---------------------------------------------------------------------------
@@ -62,9 +83,13 @@ export class Net {
         this.code = code;
         this.peer.on('connection', conn => this._acceptConn(conn));
         this.peer.on('call', call => {
+          // Only one bug at a time: drop any older call (e.g. after a reconnect).
+          if (this.mediaCall && this.mediaCall !== call) { try { this.mediaCall.close(); } catch {} }
+          this.mediaCall = call;
           call.answer(); // receive only; we send nothing back
           call.on('stream', s => this.onStream(s));
         });
+        this._keepSignalling();
         this.onStatus('waiting', `ROOM ${code} — WAITING FOR THIEF`);
         return code;
       } catch (e) {
@@ -74,13 +99,42 @@ export class Net {
     throw new Error('Could not reserve a room code. Try again.');
   }
 
+  /** The PeerJS cloud drops idle websockets; reconnect so new joins still work. */
+  _keepSignalling() {
+    this.peer.on('disconnected', () => {
+      if (this.destroyed) return;
+      if (!this.connected) this.onStatus('waiting', 'RECONNECTING TO SIGNAL SERVER…');
+      setTimeout(() => { if (!this.destroyed && this.peer.disconnected) this.peer.reconnect(); }, 1500);
+    });
+    this.peer.on('open', () => {
+      if (!this.connected) this.onStatus('waiting', `ROOM ${this.code} — WAITING FOR THIEF`);
+    });
+    this.peer.on('error', e => {
+      // Errors after start-up are mostly harmless ('peer-unavailable' for a
+      // closed thief, transient 'network'); report them without killing the room.
+      console.warn('PeerJS error:', e.type, e.message);
+      if (e.type === 'network' || e.type === 'server-error' || e.type === 'socket-error') {
+        if (!this.connected) this.onStatus('error', 'SIGNAL SERVER UNREACHABLE — RETRYING…');
+      }
+    });
+  }
+
   _acceptConn(conn) {
-    if (this.conn && this.connected) { conn.close(); return; } // one thief only
+    // One Thief at a time. A newer connection replaces a stale one (a Thief
+    // rejoining after a drop), but never a healthy, active one.
+    const healthy = this.conn && this.conn.open && this.connected &&
+      performance.now() - this.lastHeard < CFG.PING_EVERY * 2500;
+    if (healthy) {
+      conn.on('open', () => { conn.send(JSON.stringify({ t: MSG.FULL })); setTimeout(() => conn.close(), 500); });
+      return;
+    }
+    if (this.conn && this.conn !== conn) { try { this.conn.close(); } catch {} }
+    this.connected = false;
     this.conn = conn;
-    conn.on('open', () => this._markConnected());
-    conn.on('data', d => this._receive(d));
-    conn.on('close', () => this._markDisconnected('Thief disconnected.'));
-    conn.on('error', () => this._markDisconnected('Connection error.'));
+    conn.on('open', () => { if (this.conn === conn) this._markConnected(); });
+    conn.on('data', d => { if (this.conn === conn) this._receive(d); });
+    conn.on('close', () => { if (this.conn === conn) this._markDisconnected('Thief disconnected.'); });
+    conn.on('error', () => { if (this.conn === conn) this._markDisconnected('Connection error.'); });
   }
 
   // ---------------------------------------------------------------------------
@@ -96,34 +150,72 @@ export class Net {
     if (!/^[A-Z0-9]{5}$/.test(code)) throw new Error('Room codes are 5 letters/numbers.');
     this.transport = 'peer';
     this.code = code;
-    await this._openPeer(undefined);
-    return new Promise((resolve, reject) => {
-      const conn = this.peer.connect(PREFIX + code, { reliable: true });
-      this.conn = conn;
-      const timer = setTimeout(() => {
-        reject(new Error('Timed out connecting. The room may not exist, or your network blocks WebRTC (try another network or add a TURN server in state.js).'));
-      }, 15000);
-      this.peer.on('error', e => {
-        clearTimeout(timer);
-        if (e.type === 'peer-unavailable') reject(new Error(`Room ${code} not found.`));
-        else reject(new Error(`Network error: ${e.type || e.message}`));
+    if (!this.peer || this.peer.destroyed) {
+      await this._openPeer(undefined);
+      this.peer.on('disconnected', () => {
+        // Losing the signal server doesn't break an open data channel, but we
+        // need it to rejoin later, so quietly reconnect.
+        setTimeout(() => { if (!this.destroyed && this.peer.disconnected) this.peer.reconnect(); }, 1500);
       });
+    }
+    return this._connectToHost();
+  }
+
+  _connectToHost() {
+    return new Promise((resolve, reject) => {
+      if (this.conn) { try { this.conn.close(); } catch {} }
+      const conn = this.peer.connect(PREFIX + this.code, { reliable: true });
+      this.conn = conn;
+      let done = false;
+      const fail = err => { if (done) return; done = true; clearTimeout(timer); this.peer.off('error', onErr); reject(err); };
+      const timer = setTimeout(() => fail(new Error(
+        'Timed out connecting. The room may not exist, or your network blocks WebRTC (try another network or add a TURN server — see README).')), 15000);
+      const onErr = e => {
+        if (e.type === 'peer-unavailable') fail(new Error(`Room ${this.code} not found. Check the code, and that the Overseer's page is still open.`));
+        else if (['network', 'server-error', 'socket-error', 'socket-closed', 'browser-incompatible', 'webrtc'].includes(e.type)) fail(new Error(`Network error: ${e.type}`));
+      };
+      this.peer.on('error', onErr);
       conn.on('open', () => {
-        clearTimeout(timer);
+        if (done) return;
+        done = true; clearTimeout(timer); this.peer.off('error', onErr);
         this._markConnected();
         this.send({ t: MSG.HELLO });
-        resolve(code);
+        resolve(this.code);
       });
-      conn.on('data', d => this._receive(d));
-      conn.on('close', () => this._markDisconnected('Overseer disconnected.'));
+      conn.on('data', d => { if (this.conn === conn) this._receive(d); });
+      conn.on('close', () => { if (this.conn === conn) this._markDisconnected('Overseer disconnected.'); });
+      conn.on('error', () => { if (this.conn === conn) this._markDisconnected('Connection error.'); });
     });
+  }
+
+  /** Thief: try to get back into the same room after a drop. */
+  async reconnect() {
+    if (this.transport === 'local') {
+      this._localHello();
+      await new Promise((res, rej) => {
+        const t0 = performance.now();
+        const tick = () => this.connected ? res() : performance.now() - t0 > 8000 ? rej(new Error('No answer')) : setTimeout(tick, 200);
+        tick();
+      });
+      return;
+    }
+    if (!this.peer || this.peer.destroyed) await this._openPeer(undefined);
+    else if (this.peer.disconnected) {
+      this.peer.reconnect();
+      await new Promise(r => setTimeout(r, 1500));
+    }
+    await this._connectToHost();
+    if (this.micStream) this.callMic(this.micStream);
   }
 
   /** Thief: send the microphone/bug stream to the Overseer. */
   callMic(stream) {
     if (this.transport !== 'peer' || !stream || !this.peer) return;
-    try { this.mediaCall = this.peer.call(PREFIX + this.code, stream); }
-    catch (e) { console.warn('Mic call failed', e); }
+    this.micStream = stream;
+    try {
+      if (this.mediaCall) { try { this.mediaCall.close(); } catch {} }
+      this.mediaCall = this.peer.call(PREFIX + this.code, stream);
+    } catch (e) { console.warn('Mic call failed', e); }
   }
 
   // ---------------------------------------------------------------------------
@@ -131,8 +223,9 @@ export class Net {
   // ---------------------------------------------------------------------------
   _openPeer(id) {
     return new Promise((resolve, reject) => {
-      const peer = id ? new window.Peer(id, PEER_OPTIONS) : new window.Peer(PEER_OPTIONS);
-      const timer = setTimeout(() => reject(new Error('Could not reach the PeerJS server (timeout).')), 12000);
+      const opts = peerOptions();
+      const peer = id ? new window.Peer(id, opts) : new window.Peer(opts);
+      const timer = setTimeout(() => { peer.destroy(); reject(new Error('Could not reach the PeerJS server (timeout).')); }, 12000);
       peer.once('open', () => { clearTimeout(timer); this.peer = peer; resolve(); });
       peer.once('error', e => { clearTimeout(timer); peer.destroy(); reject(e); });
     });
@@ -144,23 +237,26 @@ export class Net {
     this.bc = new BroadcastChannel('blindside-local');
     this.bc.onmessage = ev => {
       const { from, msg } = ev.data || {};
-      if (from === this.role) return; // ignore our own role's messages
+      if (!msg || from === this.role) return; // ignore our own role's messages
       if (!this.connected) this._markConnected();
       this._receive(msg);
     };
     if (this.role === 'host') {
-      this.onStatus('waiting', 'LOCAL TEST ROOM — OPEN A 2ND TAB AND JOIN WITH CODE "LOCAL"');
+      this.onStatus('waiting', 'LOCAL TEST ROOM — OPEN A 2ND TAB: LOCAL TEST: THIEF TAB');
     } else {
-      // Keep saying hello until the host tab answers.
       this.onStatus('waiting', 'LOOKING FOR THE OVERSEER TAB…');
-      const hello = () => { if (!this.connected) { this.send({ t: MSG.HELLO }); setTimeout(hello, 1000); } };
-      hello();
+      this._localHello();
     }
     return Promise.resolve(code);
   }
 
+  /** Keep saying hello until the host tab answers. */
+  _localHello() {
+    const hello = () => { if (!this.connected && !this.destroyed) { this.send({ t: MSG.HELLO }); setTimeout(hello, 1000); } };
+    hello();
+  }
+
   _markConnected() {
-    if (this.connected && this._pingTimer) return;
     this.connected = true;
     this.lastHeard = performance.now();
     this.onStatus('connected', 'CONNECTED');
@@ -188,6 +284,7 @@ export class Net {
     if (typeof data === 'string') { try { msg = JSON.parse(data); } catch { return; } }
     if (!msg || typeof msg.t !== 'string') return;
     if (msg.t === MSG.PING) return;
+    if (msg.t === MSG.FULL) { this.onStatus('error', 'That room already has a Thief.'); return; }
     this.onMessage(msg);
   }
 
@@ -195,11 +292,12 @@ export class Net {
     if (this.transport === 'local') {
       this.bc?.postMessage({ from: this.role, msg });
     } else if (this.conn && this.conn.open) {
-      this.conn.send(JSON.stringify(msg));
+      try { this.conn.send(JSON.stringify(msg)); } catch (e) { console.warn('send failed', e); }
     }
   }
 
   destroy() {
+    this.destroyed = true;
     clearInterval(this._pingTimer);
     this.bc?.close();
     this.peer?.destroy();

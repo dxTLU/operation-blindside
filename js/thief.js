@@ -1,6 +1,7 @@
 // =============================================================================
 // thief.js — the Thief: first-person bodycam controller.
-//   * WASD / mouse-look (Pointer Lock), Shift sprint, Ctrl (or C) crouch
+//   * WASD / mouse-look (Pointer Lock), Shift sprint, Ctrl toggles crouch
+//     (a toggle, so Ctrl+W never closes the tab), hold C to crouch
 //   * F flashlight (SpotLight + fake volumetric cone + dust), E loot
 //   * Hold left mouse on a door and move the mouse sideways to swing it.
 //     Fast = creak (heard by the Overseer), slow = silent.
@@ -11,7 +12,7 @@ import * as THREE from 'three';
 import { buildWorld, layout, resolveCircle, roomAt, doorById, doorHinge, doorDir, DOOR_W, segmentBlocked } from './world.js';
 import { BodycamFX } from './postfx.js';
 import { audio } from './audio.js';
-import { MSG, CFG, clamp, lerp, damp, toast, showEndScreen } from './state.js';
+import { MSG, CFG, clamp, lerp, damp, toast, showEndScreen, requestLock } from './state.js';
 
 export class Thief {
   /**
@@ -22,6 +23,8 @@ export class Thief {
     this.net = net;
     this.canvas = document.getElementById('game');
     this.over = false;
+    this.paused = false;       // true while the network link is down
+    this.crouchToggle = false;
 
     // ---- Renderer / scene / camera ----
     this.renderer = new THREE.WebGLRenderer({ canvas: this.canvas, antialias: false, powerPreference: 'high-performance' });
@@ -76,7 +79,7 @@ export class Thief {
     window.addEventListener('resize', () => this.onResize());
 
     document.getElementById('hud-thief').classList.remove('hidden');
-    this._hint('WASD move · SHIFT sprint · CTRL/C crouch · F flashlight · E grab loot\nHold LEFT MOUSE on a door and move the mouse to swing it — slowly, or it creaks.', 9000);
+    this._hint('WASD move · SHIFT sprint · CTRL toggle crouch (or hold C) · F flashlight · E grab loot\nHold LEFT MOUSE on a door and move the mouse to swing it — slowly, or it creaks.', 9000);
 
     this._loop = this._loop.bind(this);
     this.last = performance.now();
@@ -200,17 +203,19 @@ export class Thief {
   // ---------------------------------------------------------------------------
   _bindInput() {
     const lockOverlay = document.getElementById('lock-overlay');
-    this.canvas.addEventListener('click', () => { if (!this.over) this.canvas.requestPointerLock(); });
-    lockOverlay.addEventListener('click', () => { if (!this.over) this.canvas.requestPointerLock(); });
+    const lock = () => { if (!this.over && !this.paused) requestLock(this.canvas); };
+    this.canvas.addEventListener('click', lock);
+    lockOverlay.addEventListener('click', lock);
     document.addEventListener('pointerlockchange', () => {
       const locked = document.pointerLockElement === this.canvas;
-      lockOverlay.classList.toggle('hidden', locked || this.over);
+      lockOverlay.classList.toggle('hidden', locked || this.over || this.paused);
       if (!locked) this.grab = null;
     });
 
     window.addEventListener('keydown', e => {
-      if (this.over) return;
+      if (this.over || this.paused) return;
       this.keys[e.code] = true;
+      if ((e.code === 'ControlLeft' || e.code === 'ControlRight') && !e.repeat) this.crouchToggle = !this.crouchToggle;
       if (e.code === 'KeyF' && !e.repeat) this.toggleFlashlight();
       if (e.code === 'KeyE' && !e.repeat) this.interact();
       if (e.code === 'F9') {
@@ -235,7 +240,7 @@ export class Thief {
     window.addEventListener('mouseup', e => { if (e.button === 0) this._releaseDoor(); });
 
     document.addEventListener('mousemove', e => {
-      if (document.pointerLockElement !== this.canvas || this.over) return;
+      if (document.pointerLockElement !== this.canvas || this.over || this.paused) return;
       if (this.grab) { this._dragDoor(e.movementX); return; } // look is frozen while dragging
       this.yaw -= e.movementX * 0.0022;
       this.pitch = clamp(this.pitch - e.movementY * 0.0022, -1.35, 1.35);
@@ -373,10 +378,11 @@ export class Thief {
   // Noise & sensors
   // ---------------------------------------------------------------------------
   /** Something loud happened at (x,z): tell the Overseer (rate-limited per key). */
-  _noise(x, z, key, cooldown = 1.5) {
+  _noise(x, z, key, cooldown = 1.5, broadcast = true) {
     if ((this.lastNoise[key] || -99) + cooldown > this.time) return;
     this.lastNoise[key] = this.time;
-    this._send({ t: MSG.SENSOR, id: key, kind: 'noise', x: +x.toFixed(2), z: +z.toFixed(2) });
+    // broadcast=false: only nearby SOUND sensors can pick it up (footsteps).
+    if (broadcast) this._send({ t: MSG.SENSOR, id: key, kind: 'noise', x: +x.toFixed(2), z: +z.toFixed(2) });
     this.noiseEvents.push({ x, z, t: this.time });
   }
 
@@ -458,12 +464,25 @@ export class Thief {
   _send(msg) { if (this.net) this.net.send(msg); }
 
   handleMessage(m) {
+    if (m.t === MSG.RESTART) { this.round = m.round; this.reset(); return; }
+    if (m.t === MSG.WELCOME) {
+      // Missed a NEW ROUND while offline? Catch up first.
+      if (this.round !== undefined && m.round !== undefined && m.round !== this.round) this.reset();
+      this.round = m.round;
+      // Sent on (re)connect: adopt the Overseer's lights/locks, then tell it
+      // our side of the state (doors and loot) so both screens agree.
+      for (const id in (m.lights || {})) this.world.setLight(id, m.lights[id]);
+      for (const id in (m.locks || {})) this.world.setDoorLocked(id, m.locks[id]);
+      for (const id in this.world.doors) this.doorDirty.add(id);
+      for (const id in this.world.loot) {
+        const st = this.world.loot[id].state;
+        if (st !== 'home') this._send({ t: MSG.LOOT, id, state: st });
+      }
+      if (m.over && !this.over) this._end(m.over === 'thief');
+      return;
+    }
     if (this.over) return;
     switch (m.t) {
-      case MSG.WELCOME:
-        for (const id in (m.lights || {})) this.world.setLight(id, m.lights[id]);
-        for (const id in (m.locks || {})) this.world.setDoorLocked(id, m.locks[id]);
-        break;
       case MSG.LIGHT: {
         const wasOn = this.world.lights[m.id]?.on;
         this.world.setLight(m.id, !!m.on);
@@ -512,11 +531,53 @@ export class Thief {
     if (this.over) return;
     this.over = true;
     audio.creakUpdate(0, 0, CFG.CREAK_SPEED);
+    this._releaseDoor();
+    document.getElementById('end-wait').textContent = this.net ? 'Waiting for the Overseer to start a new round…' : '';
     if (won) showEndScreen('EXTRACTED', 'You got out with the loot. THIEF WINS.');
     else showEndScreen('SIGNAL LOST', 'The building got you. OVERSEER WINS.');
   }
 
-  onDisconnect() { if (!this.over) this.over = true; }
+  /** Link dropped: freeze the Thief until we reconnect. */
+  onDisconnect() {
+    this.paused = true;
+    this._releaseDoor();
+    this.keys = {};
+    if (document.pointerLockElement) document.exitPointerLock();
+  }
+
+  onReconnect() {
+    this.paused = false;
+    this.last = performance.now();
+    document.getElementById('lock-overlay').classList.toggle('hidden', document.pointerLockElement === this.canvas || this.over);
+  }
+
+  /** New round in the same room (Overseer pressed NEW ROUND). */
+  reset() {
+    const s = layout.spawn;
+    this.pos.set(s.x, 0, s.z);
+    this.yaw = this.viewYaw = this.lightYaw = s.yaw;
+    this.pitch = this.viewPitch = this.lightPitch = 0;
+    this.vel.set(0, 0);
+    this.stamina = 1; this.exhausted = false; this.panic = 0;
+    this.gasTime = 0; this.alarmTime = 0; this.world.alarm.active = 0;
+    this.grab = null; this.rattle = {}; this.doorDirty.clear();
+    this.sensorCooldown = {}; this.noiseEvents = []; this.lastNoise = {};
+    for (const id in this.world.doors) { this.world.setDoorLocked(id, false); this.world.setDoorAngle(id, 0); }
+    for (const id in this.world.lights) this.world.setLight(id, true);
+    for (const id in this.world.loot) {
+      const L = this.world.loot[id];
+      if (L.mesh.parent !== this.scene) { L.mesh.removeFromParent(); this.scene.add(L.mesh); }
+      L.mesh.position.set(L.def.x, L.def.y + (L.def.heavy ? 0.07 : 0.02), L.def.z);
+      L.mesh.rotation.set(0, 0, 0);
+      L.state = 'home';
+    }
+    this.held = null; this.flashOn = true; this.crouchToggle = false;
+    this.over = false; this.paused = false;
+    this.last = performance.now();
+    document.getElementById('endscreen').classList.add('hidden');
+    document.getElementById('lock-overlay').classList.toggle('hidden', document.pointerLockElement === this.canvas);
+    this._hint('NEW ROUND. Same building. They know you now.', 4000);
+  }
 
   // ---------------------------------------------------------------------------
   // Per-frame update
@@ -533,7 +594,7 @@ export class Thief {
     const dt = Math.min(0.05, (now - this.last) / 1000);
     this.last = now;
     this.time += dt;
-    if (!this.over) this._update(dt);
+    if (!this.over && !this.paused) this._update(dt);
     this.world.update(dt, this.time);
     this._render(dt);
     requestAnimationFrame(this._loop);
@@ -550,8 +611,9 @@ export class Thief {
       if (k.KeyA) ix -= 1; if (k.KeyD) ix += 1;
     }
     const wantMove = ix !== 0 || iz !== 0;
-    this.crouching = !!(k.ControlLeft || k.ControlRight || k.KeyC);
+    this.crouching = this.crouchToggle || !!k.KeyC;
     const canSprint = !this.heavy && !this.exhausted && !this.crouching;
+    if (k.ShiftLeft || k.ShiftRight) this.crouchToggle = false; // sprinting stands you up
     this.sprinting = wantMove && canSprint && !!(k.ShiftLeft || k.ShiftRight) && iz < 0;
 
     let speed = this.crouching ? CFG.CROUCH_SPEED : this.sprinting ? CFG.SPRINT_SPEED : CFG.WALK_SPEED;
@@ -601,7 +663,7 @@ export class Thief {
       this.bobPhase += dt * bobFreq;
       if (Math.floor(prev) !== Math.floor(this.bobPhase)) {
         audio.footstep({ sprint: this.sprinting, crouch: this.crouching });
-        if (this.sprinting) this._noise(this.pos.x, this.pos.z, 'steps', 0.6);
+        if (this.sprinting) this._noise(this.pos.x, this.pos.z, 'steps', 0.6, false);
       }
     }
 

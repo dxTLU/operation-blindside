@@ -30,11 +30,33 @@ To test online play on one machine, open two windows (not two tabs of one window
 
 ## Controls
 
-**Thief:** `WASD` move · mouse look · `Shift` sprint · `Ctrl` or `C` crouch · `F` flashlight · `E` pick up/drop loot · `Esc` release the mouse · `F9` shadows on/off (performance)
+**Thief:** `WASD` move · mouse look · `Shift` sprint · `Ctrl` toggle crouch (or hold `C`) · `F` flashlight · `E` pick up/drop loot · `Esc` release the mouse · `F9` shadows on/off (performance)
 
 **Doors:** aim at a door, **hold the left mouse button** and move the mouse sideways. Faster than about 60°/s it creaks and the Overseer gets a noise ping. Locked doors rattle.
 
 **Overseer:** click a door, light, breaker or camera on the map, then use the button in **SELECTED** (or press `Space`). The traps are **ALARM**, **GAS VENT** and **LOCKDOWN** (once per round).
+
+Crouch is a *toggle* on `Ctrl` so you never hold Ctrl while pressing W, which would close the tab. The page also asks before closing during a round.
+
+## Multiplayer
+
+- **Invite link:** the Overseer's **COPY INVITE LINK** button gives a URL (`?join=CODE`) that pre-fills the code for the Thief.
+- **Drops:** if the link drops, the Thief freezes and rejoins the same room on their own (up to 20 attempts). The Overseer keeps the round running. On rejoin, door locks, lights, loot and the mic bug are restored.
+- **Rematch:** at the end of a round the Overseer clicks **NEW ROUND**, and both players reset in the same room without reloading. A Thief who was offline during the reset catches up when they rejoin.
+- **One Thief per room:** a second player who tries to join is turned away, and the first one stays connected.
+- **Heartbeat:** both sides ping every 2 s. After 10 s of silence the game shows "connection lost".
+
+### Your own signalling server or TURN (optional)
+
+The free public PeerJS cloud is used by default. To use your own server instead:
+
+```bash
+npx peer --port 9000
+```
+
+Then open the game with `?peerserver=HOST:9000`, for example `http://localhost:8000/?peerserver=127.0.0.1:9000`. Both players must use the same parameter (the invite link carries it over). You can also set `PEER_SERVER` in `js/state.js`.
+
+For strict networks, add a TURN relay with `?turn=turn:HOST:3478&turnuser=USER&turnpass=PASS`, or in `TURN_SERVERS` in `js/state.js`.
 
 ## Rules
 
@@ -58,7 +80,7 @@ All paths are relative (`./js/main.js`), so the game works from a sub-path.
 - **"Room not found" or the connection times out.** Some networks (corporate, university, some mobile carriers) block peer-to-peer WebRTC. Try another network, or add a TURN server to `TURN_SERVERS` in `js/state.js`.
 - **No mic.** The game carries on without voice. The Overseer still hears your synthesized breathing through the bug.
 - **Low FPS.** Press `F9` to turn off flashlight shadows. The pixel ratio is already capped at 1.5.
-- **Debugging.** In the browser console, `blindside.game` is the running Thief or Overseer object.
+- **Debugging.** In the browser console, `blindside.game` is the running Thief or Overseer, and `blindside.net` is the connection.
 
 ## Files
 
@@ -90,4 +112,7 @@ All messages are JSON `{ t, ...payload }`. The Overseer is the host and decides 
 | `extract` | T → O | – |
 | `caught` | O → T | – |
 | `sensor` | T → O | `id` (sensor), or `id, kind:"noise", x, z` for creaks/drops/footsteps |
-| `hello` / `welcome` / `ping` | both | handshake, initial state, heartbeat |
+| `hello` / `welcome` | T → O / O → T | handshake; `welcome` carries `round, lights, locks, over` |
+| `restart` | O → T | `round` — new round in the same room |
+| `full` | O → T | room already has a Thief |
+| `ping` | both | heartbeat every 2 s |

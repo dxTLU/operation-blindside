@@ -407,7 +407,11 @@ class AudioEngine {
    *  we would hear through the bug so the mechanic still reads. */
   interceptFallbackBreath(dt, panic, sprinting) {
     const ic = this._ensureIntercept();
-    if (ic.hasStream) return;
+    if (ic.hasStream) {
+      // Real mic arrived: silence the stand-in breathing for good.
+      if (this._fbBreath) { this._fbBreath.g.gain.setTargetAtTime(0, this.now, 0.05); }
+      return;
+    }
     if (!this._fbBreath) {
       const n = this.noise(true);
       const bp = this.ctx.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = 900;
@@ -429,7 +433,7 @@ class AudioEngine {
     let sum = 0;
     for (let i = 0; i < ic.data.length; i++) { const v = (ic.data[i] - 128) / 128; sum += v * v; }
     const rms = Math.sqrt(sum / ic.data.length);
-    ic.level = Math.max(rms * 4, ic.level * 0.9);
+    ic.level = Math.max(rms * 2.2, ic.level * 0.9);
     return { level: clamp(ic.level, 0, 1), wave: ic.data };
   }
 }

@@ -135,3 +135,6 @@ input#code {
   animation: flickr 4s infinite;
 }
 @keyframes flickr { 0%, 100% { opacity: 0.9; } 50% { opacity: 1; } }
+
+.btn.small-btn { font-size: 11px; padding: 3px 8px; color: var(--cyan); border-color: var(--cyan); }
+.btn.small-btn:hover { background: var(--cyan); color: #000; }

@@ -20,6 +20,8 @@ export const MSG = {
   HELLO: 'hello',      // Thief -> Overseer when the connection opens
   WELCOME: 'welcome',  // Overseer -> Thief reply, carries current lights/locks
   PING: 'ping',        // both ways every 2 s so we notice dropped connections
+  RESTART: 'restart',  // Overseer -> Thief: start a new round (same room)
+  FULL: 'full',        // Overseer -> extra Thief: room already has a Thief
 };
 
 // ---- Tuning -----------------------------------------------------------------
@@ -28,7 +30,7 @@ export const CFG = {
   POS_RATE: 15,
   DOOR_RATE: 10,
   PING_EVERY: 2,        // seconds
-  PING_TIMEOUT: 7,      // seconds without any message => "disconnected"
+  PING_TIMEOUT: 10,     // seconds without any message => "disconnected"
 
   // Thief movement (metres / second)
   WALK_SPEED: 2.6,
@@ -69,6 +71,12 @@ export const CFG = {
 //   { urls: 'turn:turn.example.com:3478', username: 'user', credential: 'pass' }
 export const TURN_SERVERS = [];
 
+// Optional self-hosted PeerJS signalling server (`npx peer --port 9000`).
+// null = the free public PeerJS cloud. Example:
+//   { host: 'peer.example.com', port: 443, path: '/', secure: true }
+// You can also pass ?peerserver=host:port/path in the page URL instead.
+export const PEER_SERVER = null;
+
 // ---- Small math helpers -----------------------------------------------------
 export const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 export const lerp = (a, b, t) => a + (b - a) * t;
@@ -84,6 +92,14 @@ export function toast(text, ms = 3500) {
   el.classList.add('show');
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => el.classList.remove('show'), ms);
+}
+
+// ---- Pointer lock that never throws (Chrome rejects re-locking right after Esc)
+export function requestLock(el) {
+  try {
+    const p = el.requestPointerLock();
+    if (p && p.catch) p.catch(() => toast('Click again to capture the mouse.', 1500));
+  } catch { /* older browsers: no promise */ }
 }
 
 // ---- End-of-round overlay ---------------------------------------------------

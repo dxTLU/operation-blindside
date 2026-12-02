@@ -24,24 +24,9 @@ const COL = {
 export class Overseer {
   constructor({ net = null } = {}) {
     this.net = net;
-    this.over = false;
-    this.time = 0;
     this.connected = false;
-
-    // ---- Authoritative state ----
-    this.doorAngle = {}; this.locks = {}; this.lockCooldown = {};
-    for (const d of layout.doors) { this.doorAngle[d.id] = 0; this.locks[d.id] = false; this.lockCooldown[d.id] = 0; }
-    this.doorOpenState = {};
-    this.lights = {}; for (const l of layout.lights) this.lights[l.id] = true;
-    this.camOn = {}; for (const c of layout.cameras) this.camOn[c.id] = true;
-    this.cooldowns = { alarm: 0, gas: 0 };
-    this.lockdownUsed = false; this.lockdownTime = 0; this.lockdownDoors = [];
-    this.gasTime = 0; this.gasInRoom = 0; this.trappedTime = 0;
-    this.thief = null;          // latest pos message (hidden from the map!)
-    this.seenBy = [];           // camera ids currently seeing the Thief
-    this.lastSeen = null;       // { x, z, t }
-    this.pings = [];            // { x, z, t, label, color }
-    this.lootState = {}; for (const l of layout.loot) this.lootState[l.id] = 'home';
+    this.round = 1;             // bumps on NEW ROUND so a rejoining Thief can catch up
+    this._initState();
     this.selected = null;
 
     document.getElementById('overseer').classList.remove('hidden');
@@ -60,6 +45,45 @@ export class Overseer {
     this._loop = this._loop.bind(this);
     this.last = performance.now();
     requestAnimationFrame(this._loop);
+  }
+
+  /** All per-round, authoritative state (called at start and on NEW ROUND). */
+  _initState() {
+    this.over = false;
+    this.result = null;         // 'thief' | 'overseer' once the round ends
+    this.time = 0;
+    this.doorAngle = {}; this.locks = {}; this.lockCooldown = {};
+    for (const d of layout.doors) { this.doorAngle[d.id] = 0; this.locks[d.id] = false; this.lockCooldown[d.id] = 0; }
+    this.doorOpenState = {};
+    this.lights = {}; for (const l of layout.lights) this.lights[l.id] = true;
+    this.camOn = {}; for (const c of layout.cameras) this.camOn[c.id] = true;
+    this.cooldowns = { alarm: 0, gas: 0 };
+    this.lockdownUsed = false; this.lockdownTime = 0; this.lockdownDoors = [];
+    this.gasTime = 0; this.gasInRoom = 0; this.trappedTime = 0;
+    this.thief = null;          // latest pos message (hidden from the map!)
+    this.seenBy = [];           // camera ids currently seeing the Thief
+    this.lastSeen = null;       // { x, z, t }
+    this.pings = [];            // { x, z, t, label, color }
+    this.lootState = {}; for (const l of layout.loot) this.lootState[l.id] = 'home';
+  }
+
+  /** NEW ROUND: reset everything and tell the Thief to do the same. */
+  newRound() {
+    this.round++;
+    this._initState();
+    for (const id in this.world.doors) { this.world.setDoorLocked(id, false); this.world.setDoorAngle(id, 0); }
+    for (const id in this.world.lights) this.world.setLight(id, true);
+    this.world.alarm.active = 0;
+    this.proxy.body.visible = false;
+    document.getElementById('endscreen').classList.add('hidden');
+    document.getElementById('log').innerHTML = '';
+    this.log('NEW ROUND. Systems reset. The intruder is back at the entrance.', 'warn');
+    this.send({ t: MSG.RESTART, round: this.round });
+    this._renderSelection();
+  }
+
+  _welcome() {
+    return { t: MSG.WELCOME, round: this.round, lights: { ...this.lights }, locks: { ...this.locks }, over: this.result };
   }
 
   // ---------------------------------------------------------------------------
@@ -173,7 +197,10 @@ export class Overseer {
     document.getElementById('trap-lockdown').onclick = () => this.trap('lockdown');
     // Keyboard shortcuts for the selection panel
     window.addEventListener('keydown', e => {
-      if (e.code === 'Space' && this.selected) { e.preventDefault(); this._primaryAction(); }
+      if (e.code !== 'Space' || !this.selected) return;
+      e.preventDefault();                      // stop the focused button "clicking" too
+      if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+      this._primaryAction?.();
     });
   }
 
@@ -235,7 +262,7 @@ export class Overseer {
     }
     body.innerHTML = html + (act ? '<div class="dim small">[SPACE] = button</div>' : '');
     const btn = document.getElementById('sel-act');
-    this._primaryAction = () => { if (btn && !btn.disabled && act) { act(); this._renderSelection(); } };
+    this._primaryAction = () => { if (btn && !btn.disabled && act && !this.over) { act(); this._renderSelection(); } };
     if (btn) btn.onclick = this._primaryAction;
     this._selKey = this._selectionKey();
   }
@@ -298,12 +325,10 @@ export class Overseer {
   // ---------------------------------------------------------------------------
   handleMessage(m) {
     switch (m.t) {
-      case MSG.HELLO: {
+      case MSG.HELLO:
         this.log('THIEF SIGNAL ACQUIRED. Bug is live.', 'warn');
-        const locks = {}; for (const id in this.locks) locks[id] = this.locks[id];
-        this.send({ t: MSG.WELCOME, lights: { ...this.lights }, locks });
+        this.send(this._welcome());
         break;
-      }
       case MSG.POS:
         this.thief = m;
         if (!this.connected) this.connected = true;
@@ -344,6 +369,7 @@ export class Overseer {
         break;
       }
       case MSG.EXTRACT:
+        this.result = 'thief';
         this._end('THIEF ESCAPED', 'The loot left the building. THIEF WINS.');
         break;
     }
@@ -355,7 +381,10 @@ export class Overseer {
     showEndScreen(title, sub);
   }
 
-  onDisconnect() { this.connected = false; }
+  onDisconnect() {
+    this.connected = false;
+    document.getElementById('icpt-status').textContent = 'NO CARRIER — THIEF OFFLINE';
+  }
 
   log(text, cls = '') {
     const el = document.getElementById('log');
@@ -454,6 +483,7 @@ export class Overseer {
   }
 
   _caught(reason) {
+    this.result = 'overseer';
     this.send({ t: MSG.CAUGHT });
     this.log(`TARGET NEUTRALIZED — ${reason}`, 'warn');
     this._end('TARGET NEUTRALIZED', `${reason} OVERSEER WINS.`);
