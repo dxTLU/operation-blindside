@@ -1,2 +1,5 @@
 node_modules/
 .DS_Store
+test-results/
+server/generated/
+server/.env

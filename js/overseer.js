@@ -21,6 +21,7 @@ import { NavGrid, SWEEP_ROOMS } from './guard.js';
 import { showRoundEnd, setLobby, hideRoundEnd, playerFor, matchWinner, saveMatch, hideLoadout } from './match.js';
 import { OverseerExtras } from './overseer_extras.js';
 import { makeCharacter, gaitFor } from './characters.js';
+import { FullScreenQuad } from 'three/addons/postprocessing/Pass.js';
 
 const FEED_W = 160, FEED_H = 120;
 const COL = {
@@ -145,12 +146,13 @@ export class Overseer {
 
   // ---------------------------------------------------------------------------
   // Camera feeds: a hidden 3D copy of the building, the Thief stand-in and
-  // the guard. Each security camera + the guard's bodycam renders at ~2 fps.
+  // the guard. Each security camera + the guard's bodycam renders at ~3 fps.
   // ---------------------------------------------------------------------------
   _buildFeeds() {
     const offscreen = document.createElement('canvas');
     offscreen.width = FEED_W; offscreen.height = FEED_H;
-    this.renderer = new THREE.WebGLRenderer({ canvas: offscreen, antialias: false });
+    // preserveDrawingBuffer: each feed copies this canvas with drawImage().
+    this.renderer = new THREE.WebGLRenderer({ canvas: offscreen, antialias: false, preserveDrawingBuffer: true });
     this.renderer.setPixelRatio(1);
     this.renderer.setSize(FEED_W, FEED_H, false);
     this.scene = new THREE.Scene();
@@ -182,8 +184,36 @@ export class Overseer {
     this.scene.add(drone);
     this.droneProxy = drone;
 
+    // Feeds are rendered into rt, then the CCTV look (gain, tint, noise,
+    // scanlines, a bad line) is applied on the GPU straight into the
+    // offscreen canvas, which each feed copies with drawImage — no pixel
+    // read-back, no per-pixel JavaScript.
     this.rt = new THREE.WebGLRenderTarget(FEED_W, FEED_H);
-    this.pixels = new Uint8Array(FEED_W * FEED_H * 4);
+    this.feedQuad = new FullScreenQuad(new THREE.ShaderMaterial({
+      uniforms: {
+        tDiffuse: { value: this.rt.texture }, uRes: { value: new THREE.Vector2(FEED_W, FEED_H) },
+        uGain: { value: 4 }, uNoise: { value: 0.13 }, uTint: { value: new THREE.Color() },
+        uTime: { value: 0 }, uBad: { value: -10 }, uDead: { value: 0 },
+      },
+      vertexShader: 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }',
+      fragmentShader: `
+        uniform sampler2D tDiffuse; uniform vec2 uRes; uniform float uGain, uNoise, uTime, uBad, uDead; uniform vec3 uTint;
+        varying vec2 vUv;
+        float rnd(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
+        void main() {
+          vec2 px = floor(vUv * uRes);
+          float row = uRes.y - 1.0 - px.y;               // rows counted from the top, like the 2D canvas
+          if (uDead > 0.5) { gl_FragColor = vec4(vec3(rnd(px + fract(uTime) * 97.0) * 0.35), 1.0); return; }
+          vec3 c = texture2D(tDiffuse, vUv).rgb;
+          float l = sqrt(min(1.0, dot(c, vec3(0.3, 0.59, 0.11)) * uGain));
+          l += (rnd(px + fract(uTime) * 131.0) - 0.5) * uNoise;
+          l *= mod(row, 2.0) < 1.0 ? 1.0 : 0.8;
+          vec3 col = max(l, 0.0) * uTint;
+          if (abs(row - uBad) < 0.5) col = vec3(0.78);
+          gl_FragColor = vec4(col, 1.0);
+        }`,
+      depthTest: false, depthWrite: false,
+    }));
 
     const wrap = document.getElementById('ov-cams');
     const mk = (def, i) => {
@@ -197,20 +227,32 @@ export class Overseer {
       wrap.appendChild(box);
       return {
         def, cam, box, baseFov: vfov, fov: vfov, look: null,
-        ctx: box.querySelector('canvas').getContext('2d'), img: new ImageData(FEED_W, FEED_H), next: i * 0.13,
+        ctx: box.querySelector('canvas').getContext('2d'), next: i * 0.13,
       };
     };
     this.feeds = layout.cameras.map(mk);
     this.feeds.push(mk({ id: 'G', name: 'GUARD BODYCAM', fov: 75, guard: true }, 3));
   }
 
+  /** Run the CCTV shader into the offscreen canvas and copy it to a feed. */
+  _feedBlit(f, o) {
+    const u = this.feedQuad.material.uniforms;
+    u.uTime.value = performance.now() / 1000;
+    u.uDead.value = o.dead ? 1 : 0;
+    u.uGain.value = o.gain ?? 4; u.uNoise.value = o.noise ?? 0.13;
+    if (o.tint) u.uTint.value.setRGB(...o.tint);
+    u.uBad.value = (Math.random() * FEED_H) | 0;
+    this.renderer.setRenderTarget(null);
+    this.feedQuad.render(this.renderer);
+    f.ctx.drawImage(this.renderer.domElement, 0, 0);
+  }
+
   _renderFeed(f) {
-    const ctx = f.ctx, img = f.img, d = img.data;
+    const ctx = f.ctx;
     const c = f.def;
     const dead = !c.guard && (!this.camOn[c.id] || this.camJam[c.id] || this.blackoutT > 0);
     if (dead) {
-      for (let i = 0; i < d.length; i += 4) { const v = Math.random() * 90; d[i] = d[i + 1] = d[i + 2] = v; d[i + 3] = 255; }
-      ctx.putImageData(img, 0, 0);
+      this._feedBlit(f, { dead: true });
       ctx.fillStyle = '#000'; ctx.fillRect(25, 50, 110, 20);
       ctx.fillStyle = '#ff5a5a'; ctx.font = 'bold 12px monospace'; ctx.textAlign = 'center';
       ctx.fillText(this.blackoutT > 0 ? 'NO POWER' : 'NO SIGNAL', 80, 64);
@@ -239,29 +281,12 @@ export class Overseer {
     this.proxy.irGlow.visible = !!(c.nv && V && V.ir);
     this.renderer.setRenderTarget(this.rt);
     this.renderer.render(this.scene, f.cam);
-    this.renderer.readRenderTargetPixels(this.rt, 0, 0, FEED_W, FEED_H, this.pixels);
-    this.renderer.setRenderTarget(null);
     this.proxy.irGlow.visible = false;
     const nv = c.nv;
-    const gain = nv ? 8.0 : c.guard ? 3.0 : 4.0, noiseAmt = nv ? 70 : 34;
-    const src = this.pixels;
-    for (let y = 0; y < FEED_H; y++) {
-      const sy = FEED_H - 1 - y;
-      const scan = y % 2 ? 0.8 : 1;
-      for (let x = 0; x < FEED_W; x++) {
-        const si = (sy * FEED_W + x) * 4, di = (y * FEED_W + x) * 4;
-        let l = (src[si] * 0.3 + src[si + 1] * 0.59 + src[si + 2] * 0.11) / 255;
-        l = Math.pow(Math.min(1, l * gain), 0.5) * 255;
-        l = (l + (Math.random() - 0.5) * noiseAmt) * scan;
-        if (nv) { d[di] = l * 0.55; d[di + 1] = l; d[di + 2] = l * 0.6; }
-        else if (c.guard) { d[di] = l; d[di + 1] = l * 0.9; d[di + 2] = l * 0.75; }
-        else { d[di] = l * 0.85; d[di + 1] = l * 0.92; d[di + 2] = l; }
-        d[di + 3] = 255;
-      }
-    }
-    const bad = (Math.random() * FEED_H) | 0;
-    for (let x = 0; x < FEED_W; x++) { const i = (bad * FEED_W + x) * 4; d[i] = d[i + 1] = d[i + 2] = 200; }
-    ctx.putImageData(img, 0, 0);
+    this._feedBlit(f, {
+      gain: nv ? 8.0 : c.guard ? 3.0 : 4.0, noise: nv ? 0.27 : 0.13,
+      tint: nv ? [0.55, 1, 0.6] : c.guard ? [1, 0.9, 0.75] : [0.85, 0.92, 1],
+    });
     if (tracking) { // reticle
       ctx.strokeStyle = '#ff4040'; ctx.lineWidth = 1;
       ctx.strokeRect(60, 40, 40, 40);
@@ -957,7 +982,7 @@ export class Overseer {
     // ---- Feeds (~2 fps each, staggered) ----
     for (const f of this.feeds) {
       f.next -= dt;
-      if (f.next <= 0) { f.next = 0.5; this._renderFeed(f); }
+      if (f.next <= 0) { f.next = 0.33; this._renderFeed(f); }   // ~3 fps each: CCTV, not cinema
       f.box.classList.toggle('seen', this.seenBy.includes(f.def.id) || (f.def.guard && this.guard.state === 'chase'));
       f.box.classList.toggle('jammed', !f.def.guard && (!!this.camJam[f.def.id] || this.blackoutT > 0));
       f.box.classList.toggle('selected', this.selected?.type === 'camera' && this.selected.id === f.def.id);

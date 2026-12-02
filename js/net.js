@@ -27,20 +27,45 @@ export function randomCode() {
   return s;
 }
 
-/** Build PeerJS options from state.js constants + optional URL parameters. */
+/**
+ * Deployment config: ./config.json next to index.html (the server/ kit writes
+ * one). Lets a self-hosted install point every player at its own signalling
+ * and TURN servers without URL parameters or code edits:
+ *   { "peerServer": { "host": "...", "port": 443, "path": "/blindside", "secure": true },
+ *     "turn": [{ "urls": "turn:...", "username": "...", "credential": "..." }],
+ *     "lobby": true }        // the server allows peer discovery -> public lobby browser
+ */
+export const RUNTIME = { peerServer: null, turn: [], lobby: false, loaded: false };
+export async function loadRuntimeConfig() {
+  if (RUNTIME.loaded) return RUNTIME;
+  try {
+    const r = await fetch('./config.json', { cache: 'no-cache' });
+    if (r.ok) {
+      const c = await r.json();
+      if (c.peerServer && c.peerServer.host) RUNTIME.peerServer = c.peerServer;
+      if (Array.isArray(c.turn)) RUNTIME.turn = c.turn.filter(t => t && t.urls);
+      RUNTIME.lobby = !!c.lobby;
+    }
+  } catch { /* no config: defaults */ }
+  RUNTIME.loaded = true;
+  return RUNTIME;
+}
+
+/** Build PeerJS options from config.json, state.js constants and URL parameters (in rising priority). */
 function peerOptions() {
   const q = new URLSearchParams(location.search);
   const iceServers = [
     { urls: 'stun:stun.l.google.com:19302' },
     { urls: 'stun:global.stun.twilio.com:3478' },
     ...TURN_SERVERS,
+    ...RUNTIME.turn,
   ];
   if (q.get('turn')) {
     iceServers.push({ urls: q.get('turn'), username: q.get('turnuser') || '', credential: q.get('turnpass') || '' });
   }
   const opts = { debug: 1, config: { iceServers } };
   // Custom signalling server: state.js PEER_SERVER, or ?peerserver=host:port/path
-  let server = PEER_SERVER ? { ...PEER_SERVER } : null;
+  let server = PEER_SERVER ? { ...PEER_SERVER } : RUNTIME.peerServer ? { ...RUNTIME.peerServer } : null;
   const qs = q.get('peerserver');
   if (qs) {
     const m = qs.match(/^([^:/]+)(?::(\d+))?(\/.*)?$/);
@@ -123,8 +148,9 @@ export class Net {
   _acceptConn(conn) {
     // One Thief at a time. A newer connection replaces a stale one (a Thief
     // rejoining after a drop), but never a healthy, active one.
+    // "Gone" means the same as for the heartbeat: silent for PING_TIMEOUT.
     const healthy = this.conn && this.conn.open && this.connected &&
-      performance.now() - this.lastHeard < CFG.PING_EVERY * 2500;
+      performance.now() - this.lastHeard < CFG.PING_TIMEOUT * 1000;
     if (healthy) {
       conn.on('open', () => { conn.send(JSON.stringify({ t: MSG.FULL })); setTimeout(() => conn.close(), 500); });
       return;
@@ -296,7 +322,8 @@ export class Net {
     if (typeof data === 'string') { try { msg = JSON.parse(data); } catch { return; } }
     if (!msg || typeof msg.t !== 'string') return;
     if (msg.t === MSG.PING) return;
-    if (msg.t === MSG.FULL) { this.onStatus('full', 'That room already has a Thief.'); return; }
+    if (msg.t === MSG.FULL) { this.full = true; this.onStatus('full', 'That room already has a Thief.'); return; }
+    if (msg.t === MSG.WELCOME) this.welcomed = true;
     this.onMessage(msg);
   }
 

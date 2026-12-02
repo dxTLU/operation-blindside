@@ -1,0 +1,16 @@
+{
+  "name": "operation-blindside",
+  "private": true,
+  "description": "Asymmetric 2-player stealth/horror browser game. The game itself has no build step; these packages are only for the automated tests and a local signalling server.",
+  "scripts": {
+    "serve": "python3 -m http.server 8000",
+    "peer": "peerjs --port 9000 --host 0.0.0.0 --path /blindside --allow_discovery",
+    "test": "node tests/run.js"
+  },
+  "devDependencies": {
+    "peer": "1.0.2",
+    "peerjs": "1.5.4",
+    "playwright": "1.63.0",
+    "three": "0.160.0"
+  }
+}

@@ -1,0 +1,26 @@
+{$DOMAIN} {
+	encode gzip
+
+	# Signalling (HTTP + WebSocket) -> PeerJS server
+	handle /blindside* {
+		reverse_proxy peerjs:9000
+	}
+
+	# The deployment config written by setup.sh (points the game at this server)
+	handle /config.json {
+		root * /srv
+		header Cache-Control "no-cache"
+		file_server
+	}
+
+	# Everything else: the game itself
+	handle {
+		root * /srv/game
+		file_server
+		@code path *.js *.css *.html
+		header @code Cache-Control "no-cache"
+		# Don't serve the server kit or git metadata
+		@private path /server/* /.git/* /.github/* /tests/* /node_modules/* /package*.json
+		respond @private 404
+	}
+}

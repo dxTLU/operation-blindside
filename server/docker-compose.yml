@@ -1,0 +1,43 @@
+# Operation: Blindside — self-hosted stack.
+#
+#   caddy    HTTPS (automatic Let's Encrypt certificate) + serves the game
+#            files + forwards /blindside to the signalling server
+#   peerjs   PeerJS signalling server, with peer discovery on so the game's
+#            public lobby browser works
+#   coturn   TURN relay for players behind strict NATs / corporate firewalls
+#
+# Usage: see README.md (copy .env.example to .env, then `docker compose up -d`).
+services:
+  caddy:
+    image: caddy:2.11
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      DOMAIN: ${DOMAIN}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ..:/srv/game:ro                      # the game folder (this repo)
+      - ./generated/config.json:/srv/config.json:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on: [peerjs]
+
+  peerjs:
+    image: peerjs/peerjs-server:1.0.2
+    restart: unless-stopped
+    command: ["--port", "9000", "--path", "/blindside", "--allow_discovery", "--proxied", "--alive_timeout", "60000"]
+    expose: ["9000"]
+
+  coturn:
+    image: coturn/coturn:4.19
+    restart: unless-stopped
+    network_mode: host                       # TURN needs a wide UDP port range; host networking is simplest
+    volumes:
+      - ./generated/turnserver.conf:/etc/coturn/turnserver.conf:ro
+
+volumes:
+  caddy_data:
+  caddy_config:

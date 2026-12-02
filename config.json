@@ -1,0 +1,6 @@
+{
+  "_comment": "Deployment settings. null/empty = the free public PeerJS cloud and public STUN only. See server/README.md.",
+  "peerServer": null,
+  "turn": [],
+  "lobby": false
+}

@@ -11,7 +11,7 @@
 // in sessionStorage so it survives.
 // =============================================================================
 import { audio } from './audio.js';
-import { Net, randomCode } from './net.js';
+import { Net, randomCode, loadRuntimeConfig } from './net.js';
 import { MSG, toast, requestLock } from './state.js';
 import { Thief } from './thief.js';
 import { Overseer } from './overseer.js';
@@ -23,6 +23,7 @@ import { preloadCharacter } from './characters.js';
 preloadCharacter('guard'); preloadCharacter('thief');
 
 initSettingsUI();
+const configReady = loadRuntimeConfig();   // ./config.json (self-hosted servers)
 onSettings(s => { audio.setVolume(s.volume); audio.setMusicVolume(s.music); });
 /** Start audio (needs a click) at the saved volume. */
 function initAudio() { audio.init(); audio.setVolume(settings.volume); audio.setMusicVolume(settings.music); }
@@ -84,6 +85,7 @@ function goTo(auto, code) {
 // OVERSEER (host)
 // =============================================================================
 async function startOverseer({ local = false, code = null, continuing = false } = {}) {
+  await configReady;
   initAudio();
   $('menu').classList.add('hidden');
   const status = $('ov-status');
@@ -151,6 +153,7 @@ async function startOverseer({ local = false, code = null, continuing = false } 
 // THIEF (join)
 // =============================================================================
 async function startThief({ local = false, code: forced = null, continuing = false } = {}) {
+  await configReady;
   const code = local ? 'LOCAL' : (forced || $('code').value.trim().toUpperCase());
   if (!local && !/^[A-Z0-9]{5}$/.test(code)) { toast('Enter the 5-character room code from the Overseer.'); return; }
   initAudio();
@@ -191,7 +194,9 @@ async function startThief({ local = false, code: forced = null, continuing = fal
       showConnect('CONNECTING…', local ? 'Looking for the Overseer tab (open LOCAL TEST: OVERSEER TAB in another tab).'
         : continuing ? `Waiting for the new Overseer to open room ${code}…` : `Joining room ${code}…`);
       await net.join(code, { local });
-      if (local) await waitFor(() => net.connected && net.welcomed, 60000);
+      // Wait for the Overseer's WELCOME (or a ROOM FULL turn-away) before going on.
+      await waitFor(() => (net.connected && net.welcomed) || net.full || net.destroyed, local ? 60000 : 20000);
+      if (net.full || net.destroyed) return;     // the ROOM FULL screen is already up
       hideConnect();
       await briefOnce('thief');
       showConnect('CONNECTED', 'Pick your kit and your way in, scout with the drone, then go: keycard → loot → any open exit.', { begin: true });
