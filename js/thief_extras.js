@@ -178,7 +178,7 @@ export const ThiefExtras = {
         if (vol < 0.06) return true;
         audio.radio({ x: m.x, y: 1.6, z: m.z });
         speak(m.line, { who: 'GUARD', volume: vol, dir: directionOf(m.x, m.z, this.pos.x, this.pos.z, this.yaw) });
-        if (m.ev === 'chase') this.panic = Math.min(1, this.panic + 0.1);
+        if (m.ev === 'chase') { this.panic = Math.min(1, this.panic + 0.1); if (vol > 0.25) audio.music?.sting('spotted'); }
         return true;
       }
       case MSG.LOBBY:
@@ -217,6 +217,10 @@ export const ThiefExtras = {
     if (m.match) { this.match = m.match; saveMatch(m.match); }
     if (document.pointerLockElement) document.exitPointerLock();
     $('collapse-warn').classList.add('hidden');
+    if (first) {
+      audio.music?.stop(0.6); audio.stopHum();
+      audio.music?.sting(m.winner === 'thief' ? 'win' : 'caught');
+    }
     // Caught by a guard: play the grab on the bodycam first (~2 s).
     if (first && m.cause === 'guard' && !this.caughtSeq && this.phase === 'live') {
       const G = this.guardView || (m.guard && { x: m.guard.x, z: m.guard.z });
@@ -454,8 +458,31 @@ export const ThiefExtras = {
   // ---------------------------------------------------------------------------
   // Per-frame extras
   // ---------------------------------------------------------------------------
+  /**
+   * Adaptive music + bodycam hum. Tension: a guard nearby and looking (more if
+   * he's hunting/searching), being on a camera, panic. Danger: being chased.
+   */
+  _updateMusic(dt) {
+    const M = audio.music;
+    if (!M) return;
+    if (this.phase !== 'live' || this.over) { if (this.phase !== 'live') M.update(dt, { tension: 0, danger: 0 }); return; }
+    M.start(); audio.startHum();
+    let tension = this.panic * 0.55, danger = 0;
+    for (const G of this._guardViews()) {
+      const d = Math.hypot(G.x - this.pos.x, G.z - this.pos.z);
+      if (G.st === 'chase') { danger = Math.max(danger, d < 20 ? 1 : 0.6); continue; }
+      const alerted = G.st === 'investigate' || G.st === 'search' || G.st === 'hunt' || G.st === 'dispatched';
+      tension = Math.max(tension, clamp(1 - d / 16, 0, 1) * (alerted ? 0.95 : 0.6));
+    }
+    if (this.inCamView) tension = Math.max(tension, 0.55);
+    if (this.alarmTime > 0) tension = Math.max(tension, 0.7);
+    M.update(dt, { tension, danger });
+    audio.humUpdate(this.panic);
+  },
+
   _updateExtras(dt) {
     this.lockpick.update(dt);
+    this._updateMusic(dt);
     if (this.picking) {
       const door = this.world.doors[this.picking];
       const k = this.keys;

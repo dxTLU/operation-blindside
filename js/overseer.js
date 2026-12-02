@@ -706,6 +706,8 @@ export class Overseer {
     if (this.over) return;
     this.over = true;
     hideLoadout();
+    audio.music?.stop(0.6);
+    audio.music?.sting(winner === 'overseer' ? 'win' : 'caught');
     if (this.blackoutT > 0) this._endBlackout();
     this.result = winner;
     if (winner === 'overseer' && this.view) this.events.push({ t: this.time, type: 'caught', x: this.view.x, z: this.view.z });
@@ -804,6 +806,7 @@ export class Overseer {
     const running = !this.over;
     const live = running && this.phase === 'live';
     if (running) this.time += dt;      // reset to 0 when the round goes LIVE
+    this._hudDt = dt;
     this._updateExtras(dt);
 
     // ---- Power + cooldowns (no recharge in prep or during a blackout) ----
@@ -981,6 +984,12 @@ export class Overseer {
     this.root.classList.toggle('alert-red', red);
     this.root.classList.toggle('alert-amber', amber);
     $('ov-alert').textContent = red ? 'INTRUDER' : amber ? 'SUSPICIOUS' : 'CALM';
+    // The Overseer's score is the same music, held back a bit (it's their building).
+    if (audio.music && this.phase === 'live' && !this.over) {
+      audio.music.start();
+      const chasing = this.guards.some(g => g.active && g.state === 'chase');
+      audio.music.update(this._hudDt || 0.016, { tension: red ? 0.75 : amber ? 0.4 : 0.12, danger: chasing ? 0.7 : 0 });
+    }
     const C = CFG.COST;
     const set = (id, label, cost, disabled) => {
       const b = $(id);

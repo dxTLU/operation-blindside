@@ -22,11 +22,14 @@ export const REVERBS = {
   dead:     { time: 0.4, damp: 2500, wet: 0.12, pre: 0.004 },
 };
 import { clamp } from './state.js';
+import { SampleBank } from './samples.js';
+import { Music } from './music.js';
 
 class AudioEngine {
   constructor() {
     this.ctx = null;
     this.ready = false;
+    this.samples = new SampleBank();
   }
 
   /** Create the AudioContext. Call this from a click handler. */
@@ -75,8 +78,40 @@ class AudioEngine {
     this.setRoom('small');
     this.lpos = { x: 0, y: 1.6, z: 0 };
 
+    // Music has its own bus so it has its own volume slider.
+    this.musicBus = ctx.createGain(); this.musicBus.gain.value = 0.7;
+    this.musicBus.connect(this.master);
+    this.music = new Music(this);
+
     this.ready = true;
+    this.samples.load(ctx);     // optional recorded sounds (audio/manifest.json)
   }
+
+  /**
+   * Play a recorded sound if one was loaded for `key`. Returns true if it
+   * played (the caller then skips its synthesized version).
+   * o: { pos, vol, rate, jitter (random pitch ±), send, opts, loop, dur, at }
+   */
+  sample(key, { pos = null, vol = 1, rate = 1, jitter = 0.06, send = 0.4, opts, loop = false, dur = 0, at = 0, bus = null } = {}) {
+    if (!this.ready) return false;
+    const buf = this.samples.pick(key);
+    if (!buf) return false;
+    const t = this.now + at;
+    const src = this.ctx.createBufferSource();
+    src.buffer = buf; src.loop = loop;
+    src.playbackRate.value = rate * (1 + (Math.random() * 2 - 1) * jitter);
+    const g = this.ctx.createGain(); g.gain.value = vol;
+    src.connect(g).connect(bus || this.out(pos, send, opts));
+    if (dur > 0) {   // fade a loop out at the end of `dur`
+      g.gain.setValueAtTime(vol, t + Math.max(0, dur - 0.4));
+      g.gain.linearRampToValueAtTime(0.0001, t + dur);
+      src.start(t); src.stop(t + dur + 0.05);
+    } else src.start(t);
+    return src;
+  }
+
+  /** Music volume 0..1 (from settings). */
+  setMusicVolume(v) { if (this.musicBus) this.musicBus.gain.setTargetAtTime(v, this.now, 0.1); }
 
   /** Synthesize a stereo impulse response: decaying, darkening noise + early reflections. */
   _impulse(seconds, dampHz, pre) {
@@ -191,6 +226,8 @@ class AudioEngine {
    */
   footstep({ sprint = false, crouch = false, surface = 'concrete', pos = null, vol: vScale = 1 } = {}) {
     if (!this.ready) return;
+    if (this.sample('footstep_' + surface, { pos, vol: (crouch ? 0.3 : sprint ? 1 : 0.6) * vScale, send: crouch ? 0.25 : 0.6,
+      rate: crouch ? 0.9 : 1, opts: pos ? { ref: 1.5, rolloff: 1.4 } : undefined })) return;
     const ctx = this.ctx, t = this.now;
     const S = {
       concrete: { lp: 900, thump: 1, ring: 0 },
@@ -257,6 +294,21 @@ class AudioEngine {
     const t = this.now;
     const over = clamp((speed - threshold) / 220, 0, 1);
     const vol = speed > threshold ? 0.08 + over * 0.45 : 0;
+    // A recorded creak loop, if there is one, replaces the synth voice;
+    // its pitch follows how hard the door is pushed.
+    const C = this.creak;
+    if (!C.smp && this.samples.has('door_creak')) {
+      const src = this.ctx.createBufferSource(); src.buffer = this.samples.pick('door_creak'); src.loop = true;
+      const g = this.ctx.createGain(); g.gain.value = 0;
+      src.connect(g).connect(C.pan); src.start();
+      C.smp = { src, g };
+    }
+    if (C.smp) {
+      C.smp.g.gain.setTargetAtTime(vol * 2, t, 0.03);
+      C.smp.src.playbackRate.setTargetAtTime(0.8 + over * 0.5, t, 0.05);
+      C.out.gain.setTargetAtTime(0, t, 0.03);
+      return;
+    }
     this.creak.out.gain.setTargetAtTime(vol, t, 0.03);
     this.creak.osc.frequency.setTargetAtTime(80 + over * 90 + angle * 0.4, t, 0.05);
     this.creak.bp.frequency.setTargetAtTime(500 + angle * 18, t, 0.05);
@@ -265,6 +317,7 @@ class AudioEngine {
   /** Short heavy thud (locked door, dropped gold). */
   thud(vol = 0.6, freq = 70, pos = null) {
     if (!this.ready) return;
+    if (this.sample(freq < 60 ? 'drop_heavy' : 'door_thud', { pos, vol: vol * 1.4, send: 0.7, rate: clamp(freq / 70, 0.7, 1.4) })) return;
     const ctx = this.ctx, t = this.now;
     const bus = this.out(pos, 0.7);
     const o = ctx.createOscillator(); o.type = 'sine';
@@ -281,6 +334,7 @@ class AudioEngine {
   /** Metal rattle of a locked handle. */
   rattle(pos = null) {
     if (!this.ready) return;
+    if (this.sample('lock_rattle', { pos, vol: 0.9, send: 0.5 })) return;
     const bus = this.out(pos, 0.5);
     for (let i = 0; i < 4; i++) {
       const t = this.now + i * 0.045;
@@ -328,8 +382,19 @@ class AudioEngine {
     const b = this.breath;
     const drive = clamp(Math.max(panic, exertion * 0.8), 0, 1);
     const rate = 0.25 + drive * 0.9;              // breaths per second
+    const prev = b.phase;
     b.phase += dt * rate;
     const ph = b.phase % 1;
+    // Recorded breaths: one sample per breath cycle, calm or panicked.
+    const bkey = drive > 0.5 ? 'breath_panic' : 'breath_calm';
+    if (this.samples.has(bkey)) {
+      b.g.gain.setTargetAtTime(0, this.now, 0.05);
+      if (Math.floor(prev) !== Math.floor(b.phase)) {
+        const src = this.sample(bkey, { vol: 0.25 + drive * 0.6, send: 0.15, rate: 0.9 + drive * 0.25 });
+        if (src && this.breathSend) src.connect(this.breathSend);
+      }
+      return;
+    }
     // Inhale (0..0.4) is quieter and brighter, exhale (0.45..0.9) louder.
     let shape = 0;
     if (ph < 0.4) shape = Math.sin(ph / 0.4 * Math.PI) * 0.6;
@@ -346,6 +411,7 @@ class AudioEngine {
   /** One heartbeat (lub-dub). */
   heartbeat(vol) {
     if (!this.ready || vol < 0.01) return;
+    if (this.sample('heartbeat', { vol: vol * 2, send: 0, jitter: 0.02 })) return;
     const ctx = this.ctx;
     [0, 0.16].forEach((off, i) => {
       const t = this.now + off;
@@ -375,7 +441,14 @@ class AudioEngine {
     nlp.type = 'lowpass'; nlp.frequency.value = 500;
     const ng = ctx.createGain(); ng.gain.value = 0.02;
     n.connect(nlp).connect(ng).connect(this.master); n.start();
-    this.amb = { g };
+    this.amb = { g, ng };
+    // A recorded ambience bed replaces the drone once it has loaded.
+    this.samples.loading?.then(() => {
+      if (!this.samples.has('ambience_loop')) return;
+      g.gain.setTargetAtTime(0.0001, this.now, 1.5); ng.gain.setTargetAtTime(0.0001, this.now, 1.5);
+      const src = this.sample('ambience_loop', { vol: 0.5, loop: true, send: 0.2, jitter: 0 });
+      if (src) this.amb.smp = src;
+    });
     const ping = () => {
       this.metalPing();
       this.ambTimer = setTimeout(ping, 7000 + Math.random() * 14000);
@@ -387,6 +460,8 @@ class AudioEngine {
     const ctx = this.ctx, t = this.now;
     // Somewhere in the building, 6-15 m away, in a random direction.
     const a = Math.random() * Math.PI * 2, d = 6 + Math.random() * 9;
+    const where = { x: this.lpos.x + Math.cos(a) * d, y: 2.6, z: this.lpos.z + Math.sin(a) * d };
+    if (this.sample('distant_metal', { pos: where, vol: 0.5, send: 1.0, opts: { ref: 3, rolloff: 0.8 } })) return;
     const bus = this.out({ x: this.lpos.x + Math.cos(a) * d, y: 2.6, z: this.lpos.z + Math.sin(a) * d }, 1.0, { ref: 3, rolloff: 0.8 });
     // Two inharmonic partials = clangy metal.
     const base = 180 + Math.random() * 300;
@@ -401,6 +476,7 @@ class AudioEngine {
   /** Siren for `dur` seconds. */
   alarm(dur = 5, pos = null) {
     if (!this.ready) return;
+    if (this.sample('alarm_loop', { pos, vol: 0.9, loop: true, dur, send: 0.8, jitter: 0, opts: { ref: 5, rolloff: 0.6 } })) return;
     const ctx = this.ctx, t = this.now;
     const o = ctx.createOscillator(); o.type = 'square';
     const lfo = ctx.createOscillator(); lfo.frequency.value = 1.6;
@@ -421,6 +497,7 @@ class AudioEngine {
   /** Gas vent hiss for `dur` seconds (+ coughing via cough()). */
   hiss(dur = 6, vol = 0.25, pos = null) {
     if (!this.ready) return;
+    if (this.sample('gas_hiss', { pos, vol: vol * 3, loop: true, dur, send: 0.5, opts: { ref: 2.5, rolloff: 1 } })) return;
     const ctx = this.ctx, t = this.now;
     const n = this.noise(true);
     const hp = ctx.createBiquadFilter(); hp.type = 'highpass'; hp.frequency.value = 1800;
@@ -435,6 +512,8 @@ class AudioEngine {
 
   cough() {
     if (!this.ready) return;
+    const cs = this.sample('cough', { vol: 0.8 });
+    if (cs) { if (this.breathSend) { const g = this.ctx.createGain(); g.gain.value = 0.8; cs.connect(g).connect(this.breathSend); } return; }
     for (let i = 0; i < 2 + (Math.random() * 2 | 0); i++) {
       const t = this.now + i * 0.28;
       const n = this.noise(); const bp = this.ctx.createBiquadFilter();
@@ -470,6 +549,7 @@ class AudioEngine {
   /** Glass bottle smashing (positional). */
   shatter(pos) {
     if (!this.ready) return;
+    if (this.sample('glass_shatter', { pos, vol: 1, send: 0.9, opts: { ref: 2, rolloff: 0.9 } })) return;
     const t = this.now, bus = this.out(pos, 0.9, { ref: 2, rolloff: 0.9 });
     for (let i = 0; i < 9; i++) {
       const tt = t + Math.random() * 0.12 + (i > 5 ? 0.15 : 0);
@@ -523,6 +603,7 @@ class AudioEngine {
   /** Keycard reader beeps: ok = two rising tones, else one low buzz. */
   beep(ok = true, pos = null) {
     if (!this.ready) return;
+    if (this.sample(ok ? 'keycard_ok' : 'keycard_no', { pos, vol: 0.8, send: 0.3, jitter: 0 })) return;
     const t = this.now, bus = this.out(pos, 0.3);
     (ok ? [1200, 1800] : [300]).forEach((f, i) => {
       const o = this.ctx.createOscillator(); o.type = ok ? 'sine' : 'square'; o.frequency.value = f;
@@ -534,6 +615,8 @@ class AudioEngine {
   /** Lockpick: tick while working, clunk when a pin sets, scrape on failure. */
   pick(kind = 'tick', pos = null) {
     if (!this.ready) return;
+    if (kind !== 'tick' && this.sample(kind === 'set' ? 'pick_set' : 'pick_fail', { pos, vol: 0.9, send: 0.3, opts: { ref: 1 } })) return;
+    if (kind === 'tick' && this.sample('lock_click', { pos, vol: 0.4, send: 0.2, opts: { ref: 1 } })) return;
     const t = this.now, bus = this.out(pos, 0.3, { ref: 1 });
     const n = this.noise(); const bp = this.ctx.createBiquadFilter();
     bp.type = 'bandpass';
@@ -581,6 +664,7 @@ class AudioEngine {
   /** Glass crunching underfoot (positional). soft = crouched / soft shoes. */
   crunch(pos, soft = false) {
     if (!this.ready) return;
+    if (this.sample('glass_crunch', { pos, vol: soft ? 0.35 : 1, send: 0.5, opts: { ref: 1.5, rolloff: 1.1 } })) return;
     const t = this.now, bus = this.out(pos, 0.5, { ref: 1.5, rolloff: 1.1 });
     for (let i = 0; i < (soft ? 3 : 7); i++) {
       const tt = t + Math.random() * 0.09;
@@ -594,6 +678,7 @@ class AudioEngine {
   /** A loose floor panel clanking (positional, loud, metallic). */
   clank(pos) {
     if (!this.ready) return;
+    if (this.sample('metal_clank', { pos, vol: 1, send: 0.9, opts: { ref: 2.5, rolloff: 0.9 } })) return;
     const t = this.now, bus = this.out(pos, 0.9, { ref: 2.5, rolloff: 0.9 });
     const base = 160 + Math.random() * 60;
     [1, 2.3, 3.9, 6.1].forEach((m, i) => {
@@ -602,6 +687,39 @@ class AudioEngine {
       o.connect(g).connect(bus); g.connect(this.echoIn); o.start(t); o.stop(t + 0.6);
     });
     this.thud(0.5, 90, pos);
+  }
+
+  /**
+   * Bodycam electrical hum: faint mains harmonics + a little hiss that the
+   * Thief always hears "in the headset". Gets a bit louder and grittier with
+   * `stress` (0..1). Call once to start, humUpdate() every frame.
+   */
+  startHum() {
+    if (!this.ready || this.hum) return;
+    const ctx = this.ctx;
+    const out = ctx.createGain(); out.gain.value = 0.0;
+    out.connect(this.master);
+    const smp = this.sample('bodycam_hum', { vol: 1, loop: true, send: 0, jitter: 0, bus: out });
+    if (!smp) {
+      [50, 100, 150, 250].forEach((f, i) => {
+        const o = ctx.createOscillator(); o.type = i ? 'sine' : 'triangle'; o.frequency.value = f;
+        const g = ctx.createGain(); g.gain.value = [0.5, 0.35, 0.18, 0.08][i];
+        o.connect(g).connect(out); o.start();
+      });
+      const n = this.noise(true); const hp = ctx.createBiquadFilter(); hp.type = 'highpass'; hp.frequency.value = 6000;
+      const ng = ctx.createGain(); ng.gain.value = 0.25;
+      n.connect(hp).connect(ng).connect(out); n.start();
+    }
+    out.gain.setTargetAtTime(0.012, this.now, 1.0);
+    this.hum = { out };
+  }
+  humUpdate(stress = 0) {
+    if (!this.hum) return;
+    this.hum.out.gain.setTargetAtTime(0.012 + clamp(stress, 0, 1) * 0.02, this.now, 0.3);
+  }
+  stopHum() {
+    if (!this.hum) return;
+    this.hum.out.gain.setTargetAtTime(0, this.now, 0.2);
   }
 
   /** Scout drone motor whine: call every frame with its position (null = off). */
@@ -628,6 +746,7 @@ class AudioEngine {
   /** Guard's radio: squelch + garbled voice burst (positional). */
   radio(pos) {
     if (!this.ready) return;
+    if (this.sample('radio_squelch', { pos, vol: 0.7, send: 0.3, opts: { ref: 2, rolloff: 1 } })) return;
     const t = this.now, bus = this.out(pos, 0.3, { ref: 2, rolloff: 1 });
     const n = this.noise(); const hp = this.ctx.createBiquadFilter(); hp.type = 'bandpass'; hp.frequency.value = 2200; hp.Q.value = 0.8;
     const g = this.ctx.createGain(); this.env(g, 0.12, 0.005, 0.15, t);

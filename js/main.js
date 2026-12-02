@@ -23,9 +23,9 @@ import { preloadCharacter } from './characters.js';
 preloadCharacter('guard'); preloadCharacter('thief');
 
 initSettingsUI();
-onSettings(s => audio.setVolume(s.volume));
+onSettings(s => { audio.setVolume(s.volume); audio.setMusicVolume(s.music); });
 /** Start audio (needs a click) at the saved volume. */
-function initAudio() { audio.init(); audio.setVolume(settings.volume); }
+function initAudio() { audio.init(); audio.setVolume(settings.volume); audio.setMusicVolume(settings.music); }
 
 const $ = id => document.getElementById(id);
 const params = new URLSearchParams(location.search);

@@ -12,6 +12,7 @@ const DEFAULTS = {
   sensitivity: 1.0,   // mouse look multiplier
   invertY: false,
   volume: 0.85,       // master volume 0..1
+  music: 0.6,         // music volume 0..1 (on top of master)
   quality: 'medium',  // 'low' | 'medium' | 'high'
   fov: 78,            // Thief camera field of view (degrees)
   motionBlur: true,
@@ -71,6 +72,11 @@ function syncUI() {
   $('set-invert').checked = settings.invertY;
   $('set-vol').value = settings.volume;
   $('set-vol-v').textContent = Math.round(settings.volume * 100) + '%';
+  $('set-music').value = settings.music;
+  $('set-music-v').textContent = Math.round(settings.music * 100) + '%';
+  $('set-voices').checked = settings.voices;
+  $('set-subs').checked = settings.subtitles;
+  $('set-capt').checked = settings.soundCaptions;
   $('set-fov').value = settings.fov;
   $('set-fov-v').textContent = settings.fov + '°';
   $('set-blur').checked = settings.motionBlur;
@@ -89,6 +95,10 @@ export function initSettingsUI() {
   };
   bind('set-sens', 'sensitivity', el => +el.value, v => v.toFixed(2) + '×');
   bind('set-vol', 'volume', el => +el.value, v => Math.round(v * 100) + '%');
+  bind('set-music', 'music', el => +el.value, v => Math.round(v * 100) + '%');
+  bind('set-voices', 'voices', el => el.checked);
+  bind('set-subs', 'subtitles', el => el.checked);
+  bind('set-capt', 'soundCaptions', el => el.checked);
   bind('set-fov', 'fov', el => +el.value, v => v + '°');
   bind('set-invert', 'invertY', el => el.checked);
   bind('set-blur', 'motionBlur', el => el.checked);
