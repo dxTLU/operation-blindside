@@ -45,6 +45,8 @@ export const MSG = {
   BLACKOUT: 'blackout', // Overseer -> Thief: on, lights (restored states when it ends)
   JAM: 'jam',          // Thief -> Overseer: id — camera jammed for JAM_TIME
   MSENSOR: 'msensor',  // Overseer -> Thief: id, x, z, on — the mobile motion sensor
+  // Added in the polish update:
+  BARK: 'bark',        // Overseer -> Thief: gi, line, x, z — a guard says something
 };
 
 // ---- Tuning -----------------------------------------------------------------

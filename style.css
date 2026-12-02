@@ -258,3 +258,10 @@ input#code {
 #match-score .dim { opacity: 0.7; }
 .feed-label { max-width: 68%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 10px; }
 .feed-rec { font-size: 10px; }
+
+/* ---- Captions / subtitles ---- */
+#captions { position: fixed; left: 50%; bottom: 110px; transform: translateX(-50%); z-index: 60; display: flex; flex-direction: column; align-items: center; gap: 4px; pointer-events: none; max-width: min(760px, 92vw); }
+#captions .cap { background: rgba(0,0,0,0.72); color: #f2f2f2; font: 16px/1.35 "Share Tech Mono", monospace; padding: 4px 10px; border-radius: 3px; text-align: center; transition: opacity .4s; }
+#captions .cap b { color: #ffb36b; font-weight: normal; }
+#captions .cap.sfx { color: #bfe9ff; font-style: italic; font-size: 14px; }
+#captions .cap.out { opacity: 0; }

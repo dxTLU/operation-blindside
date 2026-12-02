@@ -19,6 +19,7 @@ import { MSG, CFG, clamp, toast } from './state.js';
 import { GuardBrain, buildGuardModel, SWEEP_ROOMS } from './guard.js';
 import { cleanLoadout, scoreRound, DEFAULT_LOADOUT, OVERSEER_ITEMS } from './rules.js';
 import { showLoadout, hideLoadout } from './match.js';
+import { pickBark, speak } from './barks.js';
 
 const mmss = s => `${String(Math.floor(Math.max(0, s) / 60)).padStart(2, '0')}:${String(Math.floor(Math.max(0, s) % 60)).padStart(2, '0')}`;
 const rnd = (a, b) => a + Math.random() * (b - a);
@@ -31,11 +32,12 @@ export const OverseerExtras = {
     const g = new GuardBrain(this.nav, {
       onDoor: id => this._guardOpensDoor(id),
       onSpotted: gg => this._spotted(gg.name),
-      onCaught: () => this._endRound('overseer', 'The guard caught the thief.', 'guard'),
-      onCheckHide: (hideId) => {
+      onCaught: gg => { if (this.over) return; this._guardBark(gg, 'caught'); this._endRound('overseer', 'The guard caught the thief.', 'guard', gg); },
+      onCheckHide: (hideId, gg) => {
         const V = this.view;
-        if (V && V.hidden === hideId) {
-          this._endRound('overseer', 'A guard sweeping the room opened their hiding spot.', 'guard');
+        if (V && V.hidden === hideId && !this.over) {
+          this._guardBark(gg, 'caught');
+          this._endRound('overseer', 'A guard sweeping the room opened their hiding spot.', 'guard', gg);
           return true;
         }
         return false;
@@ -48,6 +50,41 @@ export const OverseerExtras = {
     g.model = model;
     if (i) { g.reset('sec'); g.active = false; model.group.visible = false; }
     return g;
+  },
+
+  /** A guard says something: the host speaks it on the radio and sends it to the Thief. */
+  _guardBark(g, event, vars = {}) {
+    if (!this.live && event !== 'caught') return;
+    const urgent = event === 'chase' || event === 'caught';
+    if (!urgent && this.time - (g.lastBark ?? -99) < 5) return;
+    const line = pickBark(event, vars);
+    if (!line) return;
+    g.lastBark = this.time;
+    this.send({ t: MSG.BARK, gi: g.id, line, x: +g.x.toFixed(1), z: +g.z.toFixed(1), ev: event });
+    speak(line, { who: g.name, radio: true, volume: 0.5 });
+    this.log(`${g.name}: “${line}”`);
+  },
+
+  /** Watch each guard's behaviour and give it a voice when it changes. */
+  _guardChatter(dt) {
+    for (const g of this.guards) {
+      if (!g.active) { g._st = null; continue; }
+      const prev = g._st, next = g.state;
+      if (prev !== next) {
+        g._st = next;
+        if (prev == null) continue;
+        if (next === 'chase') this._guardBark(g, 'chase');
+        else if (next === 'investigate') this._guardBark(g, prev === 'chase' ? 'lost' : 'investigate');
+        else if (next === 'search' && (prev === 'dispatched' || prev === 'hunt')) this._guardBark(g, 'search');
+        else if (next === 'hunt') this._guardBark(g, 'hunt');
+      }
+      // Now and then, a bored remark on patrol (so you can hear where they are).
+      g.idleBarkT = (g.idleBarkT ?? 30 + Math.random() * 30) - dt;
+      if (g.idleBarkT <= 0) {
+        g.idleBarkT = 45 + Math.random() * 40;
+        if (next === 'patrol') this._guardBark(g, 'idle');
+      }
+    }
   },
 
   /** Every guard that is on the map right now. */
@@ -229,6 +266,8 @@ export const OverseerExtras = {
     this.sweepRoom = room;
     this.log(`${G.name}: ${forced ? 'ordered to sweep' : 'routine sweep of'} the ${roomById[room].name} — hiding spots included.`, 'warn');
     this.send({ t: MSG.SWEEP, room, x: +G.x.toFixed(1), z: +G.z.toFixed(1) });
+    G.lastBark = -99;
+    this._guardBark(G, 'sweep', { room: roomById[room].name.toLowerCase() });
     this.events.push({ t: this.time, type: 'sweep', x: G.x, z: G.z });
     return true;
   },
@@ -263,6 +302,7 @@ export const OverseerExtras = {
     const L = this.lastSeen && this.time - this.lastSeen.t < 20 ? this.lastSeen : null;
     if (L) B.hunt(L.x, L.z); else B.dispatch(this.selected?.type === 'room' ? this.selected.id : 'corrE');
     this.log(`BACKUP GUARD on site for ${CFG.BACKUP_TIME} s.`, 'warn');
+    this._guardBark(B, 'backup');
     audio.blip(700, 0.06, 0.2);
   },
 

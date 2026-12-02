@@ -17,10 +17,11 @@
 //                crouching and distance. Shelves, racks and partitions block
 //                it; desks and crates hide a crouched thief.
 //                Builds "suspicion" before chasing.
-//   buildGuardModel()  the 3D body + torch, used by both clients.
+//   buildGuardModel()  the animated 3D guard + torch, used by both clients.
 // =============================================================================
 import * as THREE from 'three';
 import { layout, roomAt, roomById, losBlocked, segmentBlocked, doorById, crawlAt } from './world.js';
+import { makeCharacter } from './characters.js';
 
 const CELL = 0.5;
 const GUARD_R = 0.38;            // clearance kept from walls when pathing
@@ -415,40 +416,25 @@ export class GuardBrain {
 }
 
 // -----------------------------------------------------------------------------
-// 3D model: uniform, cap, torch in hand (+ optional real SpotLight + beam)
+// 3D model: an animated, rigged guard (characters.js) + a torch beam
 // -----------------------------------------------------------------------------
-export function buildGuardModel({ light = true, shadows = false } = {}) {
-  const g = new THREE.Group();
-  const uniform = new THREE.MeshStandardMaterial({ color: 0x27303a, roughness: 0.85 });
-  const skin = new THREE.MeshStandardMaterial({ color: 0x8a7060, roughness: 0.8 });
-  const black = new THREE.MeshStandardMaterial({ color: 0x111111, roughness: 0.6 });
-  const vest = new THREE.MeshStandardMaterial({ color: 0x9a9a40, roughness: 0.7, emissive: 0x111100 });
-  const torso = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.62, 0.26), uniform); torso.position.y = 1.22; g.add(torso);
-  const band = new THREE.Mesh(new THREE.BoxGeometry(0.47, 0.06, 0.27), vest); band.position.y = 1.36; g.add(band);
-  const head = new THREE.Mesh(new THREE.SphereGeometry(0.12, 12, 10), skin); head.position.y = 1.68; g.add(head);
-  const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.13, 0.13, 0.07, 12), black); cap.position.y = 1.78; g.add(cap);
-  const peak = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.015, 0.1), black); peak.position.set(0, 1.75, -0.14); g.add(peak);
-  const legGeo = new THREE.BoxGeometry(0.15, 0.85, 0.16);
-  const legL = new THREE.Mesh(legGeo, uniform), legR = new THREE.Mesh(legGeo, uniform);
-  legL.geometry = legGeo.clone(); legL.geometry.translate(0, -0.425, 0); legR.geometry = legL.geometry;
-  legL.position.set(-0.11, 0.9, 0); legR.position.set(0.11, 0.9, 0); g.add(legL, legR);
-  const armGeo = new THREE.BoxGeometry(0.11, 0.55, 0.12); armGeo.translate(0, -0.27, 0);
-  const armL = new THREE.Mesh(armGeo, uniform); armL.position.set(-0.29, 1.5, 0); g.add(armL);
-  const armR = new THREE.Mesh(armGeo, uniform); armR.position.set(0.29, 1.5, 0); armR.rotation.x = -1.25; g.add(armR);
-  const torch = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.03, 0.22, 8), black);
-  torch.rotation.x = Math.PI / 2; torch.position.set(0.29, 1.32, -0.55); g.add(torch);
-  const lensMat = new THREE.MeshBasicMaterial({ color: 0xfff4d8 });
-  const lens = new THREE.Mesh(new THREE.CircleGeometry(0.03, 10), lensMat);
-  lens.position.set(0.29, 1.32, -0.665); lens.rotation.y = Math.PI; g.add(lens);
-  g.traverse(o => { if (o.isMesh) { o.castShadow = shadows; o.receiveShadow = false; } });
+export function buildGuardModel({ light = true, shadows = false, tint = 0x7a8aa8 } = {}) {   // tint: navy security uniform
+  const ch = makeCharacter('guard', { shadows, tint });
+  const g = ch.group;
 
   let spot = null, beam = null;
   if (light) {
+    // The torch is held at chest height, slightly right, pointing ahead.
+    // (The character's local forward is +Z.)
+    const torch = new THREE.Group();
+    torch.position.set(-0.22, 1.3, 0.35);
+    g.add(torch);
     spot = new THREE.SpotLight(0xfff2d8, 55, 20, 0.33, 0.5, 2);
     spot.castShadow = false;
-    spot.position.set(0.29, 1.32, -0.67);
-    spot.target.position.set(0.29, 0.9, -6);
-    g.add(spot, spot.target);
+    spot.target.position.set(0, -0.4, 6);
+    torch.add(spot, spot.target);
+    const lens = new THREE.Mesh(new THREE.CircleGeometry(0.03, 10), new THREE.MeshBasicMaterial({ color: 0xfff4d8 }));
+    lens.position.z = 0.01; torch.add(lens);
     // Fake volumetric beam so the Thief SEES the torch sweeping corridors
     const len = 7;
     const bg = new THREE.ConeGeometry(Math.tan(0.33) * len, len, 20, 1, true);
@@ -456,24 +442,26 @@ export function buildGuardModel({ light = true, shadows = false } = {}) {
     beam = new THREE.Mesh(bg, new THREE.MeshBasicMaterial({
       color: 0xfff2d8, transparent: true, opacity: 0.035, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide,
     }));
-    beam.position.copy(spot.position);
-    beam.lookAt(new THREE.Vector3(0.29, 0.9, -6));
-    g.add(beam);
+    beam.rotation.x = Math.atan2(0.4, 6);   // the cone runs along local +Z; tilt it down like the light
+    torch.add(beam);
   }
 
-  const model = {
-    group: g, spot,
-    /** Pose from network/brain: map yaw (0 = east). */
-    setPose(x, z, yaw, walkPhase = 0, moving = false) {
-      g.position.set(x, 0, z);
-      g.rotation.y = -yaw - Math.PI / 2;       // model faces -Z; map yaw 0 = +X
-      const sw = moving ? Math.sin(walkPhase * Math.PI) * 0.5 : 0;
-      legL.rotation.x = sw; legR.rotation.x = -sw;
-      armL.rotation.x = -sw * 0.6;
-      g.position.y = moving ? Math.abs(Math.cos(walkPhase * Math.PI)) * 0.03 : 0;
+  let lastX = null, lastZ = null, lastT = performance.now(), speed = 0;
+  return {
+    group: g, spot, character: ch,
+    /**
+     * Pose from network/brain. yaw = map yaw (0 = east). state = guard state
+     * (chase/hunt run; others walk). walkPhase is ignored (the rig animates).
+     */
+    setPose(x, z, yaw, walkPhase = 0, moving = false, state = 'patrol') {
+      const now = performance.now(), dt = Math.max(1e-3, (now - lastT) / 1000);
+      if (lastX !== null) speed = THREE.MathUtils.lerp(speed, Math.hypot(x - lastX, z - lastZ) / dt, Math.min(1, dt * 8));
+      lastX = x; lastZ = z; lastT = now;
+      const run = state === 'chase' || state === 'hunt';
+      const gait = !moving ? 'idle' : run ? 'run' : 'walk';
+      ch.pose({ x, z, facing: yaw, gait, speed: moving ? Math.max(speed, 0.6) : 0 });
     },
   };
-  return model;
 }
 
 /** Door the guard should open (exported for tests/tools). */

@@ -20,6 +20,7 @@ import { MSG, CFG, clamp, lerp, damp, toast } from './state.js';
 import { NavGrid, SWEEP_ROOMS } from './guard.js';
 import { showRoundEnd, setLobby, hideRoundEnd, playerFor, matchWinner, saveMatch, hideLoadout } from './match.js';
 import { OverseerExtras } from './overseer_extras.js';
+import { makeCharacter, gaitFor } from './characters.js';
 
 const FEED_W = 160, FEED_H = 120;
 const COL = {
@@ -157,21 +158,18 @@ export class Overseer {
     this.scene.add(new THREE.AmbientLight(0xffffff, 0.02));
     this.world = buildWorld(this.scene, { shadows: false });
 
-    // Thief stand-in: pale body + head + their flashlight + IR glow (NV cams only)
-    const body = new THREE.Group();
-    const mat = new THREE.MeshStandardMaterial({ color: 0x9a9a9a, roughness: 0.8 });
-    const torso = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.22, 1.2, 10), mat);
-    torso.position.y = 0.85; body.add(torso);
-    const head = new THREE.Mesh(new THREE.SphereGeometry(0.16, 10, 8), mat);
-    head.position.y = 1.6; body.add(head);
+    // Thief stand-in: an animated figure in black + their flashlight + IR glow
+    // (the IR lamp only shows on NV cameras). Its local forward is +Z.
+    const thiefCh = makeCharacter('thief');
+    const body = thiefCh.group;
     const spot = new THREE.SpotLight(0xffffff, 70, 25, 0.45, 0.4, 2);
-    spot.position.set(0.18, 1.45, 0); body.add(spot);
-    spot.target.position.set(0.18, 1.3, -5); body.add(spot.target);
+    spot.position.set(-0.18, 1.45, 0.2); body.add(spot);
+    spot.target.position.set(-0.18, 1.3, 5); body.add(spot.target);
     const irGlow = new THREE.Mesh(new THREE.SphereGeometry(0.09, 8, 6), new THREE.MeshBasicMaterial({ color: 0xffffff }));
-    irGlow.position.set(0, 1.62, -0.15); irGlow.visible = false; body.add(irGlow);
+    irGlow.position.set(0, 1.62, 0.15); irGlow.visible = false; body.add(irGlow);
     body.visible = false;
     this.scene.add(body);
-    this.proxy = { body, spot, irGlow };
+    this.proxy = { body, spot, irGlow, ch: thiefCh, last: null, speed: 0 };
 
     // The Thief's scout drone (prep only)
     const drone = new THREE.Group();
@@ -704,7 +702,7 @@ export class Overseer {
   // ---------------------------------------------------------------------------
   // Round end + lobby
   // ---------------------------------------------------------------------------
-  _endRound(winner, reason, cause = 'timer') {
+  _endRound(winner, reason, cause = 'timer', byGuard = null) {
     if (this.over) return;
     this.over = true;
     hideLoadout();
@@ -719,7 +717,8 @@ export class Overseer {
     m.points ||= { A: 0, B: 0 };
     m.points[playerFor(m, winner)] += score.total;
     saveMatch(m);
-    this.endMsg = { t: MSG.END, winner, reason, stats: this.stats, path: this.path, events: this.events, match: m, score, entrances: this.setup.entrances };
+    this.endMsg = { t: MSG.END, winner, reason, cause, stats: this.stats, path: this.path, events: this.events, match: m, score, entrances: this.setup.entrances,
+      guard: byGuard ? { x: +byGuard.x.toFixed(2), z: +byGuard.z.toFixed(2) } : null };
     this.send(this.endMsg);
     this.log(`ROUND OVER — ${winner.toUpperCase()} WINS. ${reason}`, 'warn');
     showRoundEnd({
@@ -848,11 +847,16 @@ export class Overseer {
     const wasSeen = this.seenBy.length > 0;
     this.seenBy = [];
     if (V) {
-      this.proxy.body.visible = !V.hidden;
-      this.proxy.body.position.set(V.x, 0, V.z);
-      this.proxy.body.rotation.y = V.yaw;
-      this.proxy.body.scale.y = lerp(this.proxy.body.scale.y, T.y < 1.3 ? 0.65 : 1, damp(8, dt));
-      this.proxy.spot.visible = !!T.fl;
+      const P = this.proxy;
+      P.body.visible = !V.hidden;
+      if (P.last && dt > 0) P.speed = lerp(P.speed, Math.hypot(V.x - P.last.x, V.z - P.last.z) / dt, damp(8, dt));
+      P.last = { x: V.x, z: V.z };
+      const crouch = T.y < 1.3;
+      P.ch.pose({
+        x: V.x, z: V.z, facing: Math.atan2(-Math.cos(V.yaw), -Math.sin(V.yaw)),   // Thief yaw (0 = -Z) -> map angle
+        gait: gaitFor(T.moving ? P.speed : 0, { running: T.sprinting, crouch }), speed: P.speed, crouch,
+      });
+      P.spot.visible = !!T.fl;
       for (const c of layout.cameras) if (this._camLive(c.id) && this._camSees(c, V)) this.seenBy.push(c.id);
       if (this.guards.some(g => g.active && g.sees)) this.seenBy.push('G');
       if (this.seenBy.length) {
@@ -879,8 +883,9 @@ export class Overseer {
         litRoom: id => this.blackoutT <= 0 && layout.lights.some(l => l.room === id && this.lights[l.id]),
       };
       for (const g of this.guards) g.update(dt, V && live ? { ...V, moving: T.moving, sprinting: T.sprinting, fl: T.fl } : null, ctx);
+      this._guardChatter(dt);
     }
-    for (const g of this.guards) g.model.setPose(g.x, g.z, g.yaw, g.walkPhase, g.moving);
+    for (const g of this.guards) g.model.setPose(g.x, g.z, g.yaw, g.walkPhase, g.moving, g.state);
     this.guardSend -= dt;
     if (this.guardSend <= 0) {
       this.guardSend = 0.1;

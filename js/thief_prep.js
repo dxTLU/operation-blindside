@@ -353,7 +353,7 @@ export const ThiefPrep = {
       let dy = b.yaw - a.yaw; dy = Math.atan2(Math.sin(dy), Math.cos(dy));
       const V = G.view = { x: lerp(a.x, b.x, k), z: lerp(a.z, b.z, k), yaw: a.yaw + dy * k, st: b.st, m: b.m };
       if (V.m) G.step += dt * (V.st === 'chase' ? 3.2 : V.st === 'dispatched' || V.st === 'hunt' ? 2.4 : 1.7);
-      G.model.setPose(V.x, V.z, V.yaw, G.step, !!V.m);
+      G.model.setPose(V.x, V.z, V.yaw, G.step, !!V.m, V.st);
       if (V.m && Math.floor(G.step) !== G.lastStep) {
         G.lastStep = Math.floor(G.step);
         const fl = (layout.rooms.find(r => V.x >= r.x0 && V.x <= r.x1 && V.z >= r.z0 && V.z <= r.z1))?.floor || 'concrete';

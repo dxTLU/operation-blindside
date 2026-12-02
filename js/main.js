@@ -17,6 +17,10 @@ import { Thief } from './thief.js';
 import { Overseer } from './overseer.js';
 import { settings, onSettings, initSettingsUI, openSettings } from './settings.js';
 import { newMatch, loadMatch, saveMatch, clearMatch, showBriefing } from './match.js';
+import { preloadCharacter } from './characters.js';
+
+// Start fetching the animated characters right away (the menu hides the wait).
+preloadCharacter('guard'); preloadCharacter('thief');
 
 initSettingsUI();
 onSettings(s => audio.setVolume(s.volume));

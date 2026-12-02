@@ -9,7 +9,9 @@
 // Everything here uses `this` = the Thief instance.
 // =============================================================================
 import * as THREE from 'three';
-import { layout, roomAt, roomById, doorById, resolveCircle, WALL_H } from './world.js';
+import { layout, roomAt, roomById, doorById, resolveCircle, WALL_H, segmentBlocked } from './world.js';
+import { speak, hush } from './barks.js';
+import { directionOf } from './captions.js';
 import { audio } from './audio.js';
 import { MSG, CFG, clamp, lerp, damp } from './state.js';
 import { Lockpick } from './lockpick.js';
@@ -62,7 +64,31 @@ export const ThiefExtras = {
     for (const r in this.world.gasClouds) this.world.setGas(r, 0);
     this._initExtras();
     this._updateInv();
+    clearTimeout(this._caughtTimer); this.caughtSeq = null; this._endShown = false;
     $('collapse-warn').classList.add('hidden');
+  },
+
+  /** Bodycam during the grab: snap to the guard, a jolt, static, black. */
+  _caughtCamera(dt) {
+    const C = this.caughtSeq;
+    if (!C) return 0;
+    C.t += dt;
+    const want = Math.atan2(-(C.gx - this.pos.x), -(C.gz - this.pos.z));   // Thief yaw that looks at the guard
+    let d = want - this.viewYaw; d = Math.atan2(Math.sin(d), Math.cos(d));
+    this.viewYaw += d * Math.min(1, dt * 9);
+    this.viewPitch = lerp(this.viewPitch, C.t < 0.6 ? 0.12 : -0.5, Math.min(1, dt * 6));
+    this.yaw = this.viewYaw; this.pitch = this.viewPitch;
+    if (C.t > 0.55 && !C.hit) {
+      C.hit = true;
+      this.kick += 0.35;
+      this.staticFx = 1.6;
+      audio.thud(1.0, 50, { x: this.pos.x, y: 1.2, z: this.pos.z });
+      audio.glitch();
+    }
+    this.eye = lerp(this.eye, C.t > 0.6 ? 0.55 : this.eye, Math.min(1, dt * 4));   // knocked to the floor
+    if (C.t > 0.6) this.staticFx = Math.max(this.staticFx, 0.5 + Math.random() * 0.6);
+    if (C.t >= 2.3) { C.finish(); return 1; }
+    return clamp((C.t - 1.1) / 1.0, 0, 1);          // fade to black
   },
 
   // ---------------------------------------------------------------------------
@@ -143,6 +169,18 @@ export const ThiefExtras = {
           if (m.response) this.panic = Math.min(1, this.panic + 0.2);
         }
         return true;
+      case MSG.BARK: {
+        // Loud enough to hear? Falls off with distance; walls muffle it.
+        const d = Math.hypot(m.x - this.pos.x, m.z - this.pos.z);
+        let vol = Math.pow(clamp(1 - d / 22, 0, 1), 1.4);
+        if (segmentBlocked(this.pos.x, this.pos.z, m.x, m.z, this._doorAngles())) vol *= 0.55;
+        if (m.ev === 'caught') vol = 1;
+        if (vol < 0.06) return true;
+        audio.radio({ x: m.x, y: 1.6, z: m.z });
+        speak(m.line, { who: 'GUARD', volume: vol, dir: directionOf(m.x, m.z, this.pos.x, this.pos.z, this.yaw) });
+        if (m.ev === 'chase') this.panic = Math.min(1, this.panic + 0.1);
+        return true;
+      }
       case MSG.LOBBY:
         setLobby(m);
         return true;
@@ -169,6 +207,7 @@ export const ThiefExtras = {
   },
 
   _roundEnd(m) {
+    const first = !this.over || !this._endShown;
     this.over = true;
     this._releaseDoor?.();
     this.lockpick.stop();
@@ -178,6 +217,21 @@ export const ThiefExtras = {
     if (m.match) { this.match = m.match; saveMatch(m.match); }
     if (document.pointerLockElement) document.exitPointerLock();
     $('collapse-warn').classList.add('hidden');
+    // Caught by a guard: play the grab on the bodycam first (~2 s).
+    if (first && m.cause === 'guard' && !this.caughtSeq && this.phase === 'live') {
+      const G = this.guardView || (m.guard && { x: m.guard.x, z: m.guard.z });
+      const finish = () => { if (!this.caughtSeq) return; clearTimeout(this._caughtTimer); this.caughtSeq = null; this._showEnd(m); };
+      this.caughtSeq = { t: 0, gx: G ? G.x : this.pos.x + 1, gz: G ? G.z : this.pos.z, hit: false, finish };
+      this.hidden && this._exitHide(true);
+      this._caughtTimer = setTimeout(finish, 6000);   // safety net if frames stall
+      return;
+    }
+    this._showEnd(m);
+  },
+
+  _showEnd(m) {
+    this._endShown = true;
+    hush();
     showRoundEnd({
       ...m, myRole: 'thief', isHost: false, solo: !this.net,
       onReady: r => this._send({ t: MSG.READY, ready: r }),

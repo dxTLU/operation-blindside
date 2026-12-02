@@ -1,0 +1,65 @@
+// =============================================================================
+// barks.js — what the guard says. The HOST picks a line when the guard's
+// behaviour changes and sends it as a BARK message; both clients speak it.
+//
+// Voice: the browser's speech synthesiser (no audio files), pitched down a
+// little. On the Thief's side the volume falls off with distance and a
+// positional radio squelch says where it came from; the Overseer hears every
+// line over the radio. Every line is also subtitled (captions.js).
+// =============================================================================
+import { caption } from './captions.js';
+import { settings } from './settings.js';
+
+export const BARKS = {
+  investigate: ['What was that?', 'Hello? Someone there?', 'I heard something.', 'Who’s there?', 'Hm. Better check that out.'],
+  chase:       ['Hey! Stop right there!', 'Intruder! I see you!', 'Freeze!', 'Got eyes on the intruder!', 'Don’t move!'],
+  lost:        ['Where did you go?', 'Lost visual. Searching.', 'I know you’re in here.', 'You can’t hide forever.'],
+  search:      ['On site. Checking the room.', 'Control, I’m here. Looking around.', 'Nothing yet. Keep looking.'],
+  hunt:        ['Silent alarm! Moving now.', 'Copy that, control. On my way.', 'Something’s wrong. Heading over.'],
+  sweep:       ['Sweeping the {room}. Checking the lockers.', 'Routine sweep, {room}.', 'Control, starting on the {room}.'],
+  idle:        ['All quiet.', 'Control, nothing to report.', 'Another long night…', 'Hate this place after dark.'],
+  caught:      ['Got you!', 'Gotcha. Hands where I can see them!', 'Don’t you move!'],
+  backup:      ['Backup on site. Where do you want me?', 'Second unit here.'],
+};
+
+/** A random line for `event` ({room} is filled in). */
+export function pickBark(event, vars = {}) {
+  const list = BARKS[event];
+  if (!list) return null;
+  return list[(Math.random() * list.length) | 0].replace(/\{(\w+)\}/g, (_, k) => vars[k] ?? '');
+}
+
+let voice = null;
+function chooseVoice() {
+  if (voice || !window.speechSynthesis) return voice;
+  const vs = speechSynthesis.getVoices();
+  if (!vs.length) return null;
+  // Prefer a male-sounding English voice; any English voice will do.
+  voice = vs.find(v => /en[-_]/i.test(v.lang) && /male|david|daniel|alex|fred|guy|george|mark/i.test(v.name) && !/female/i.test(v.name))
+    || vs.find(v => /^en/i.test(v.lang)) || vs[0];
+  return voice;
+}
+if (window.speechSynthesis) speechSynthesis.onvoiceschanged = () => { voice = null; chooseVoice(); };
+
+/**
+ * Say a line out loud and subtitle it.
+ * @param o { who, volume 0..1, radio (bool: a bit faster/flatter), dir }
+ */
+export function speak(text, { who = 'GUARD', volume = 1, radio = false, dir = null } = {}) {
+  if (!text) return;
+  caption(text, { who: who + (radio ? ' (radio)' : ''), dir });
+  if (!window.speechSynthesis || volume <= 0.02 || settings.voices === false) return;
+  try {
+    const u = new SpeechSynthesisUtterance(text);
+    const v = chooseVoice(); if (v) u.voice = v;
+    u.pitch = radio ? 0.75 : 0.65;
+    u.rate = radio ? 1.1 : 1.0;
+    u.volume = Math.max(0, Math.min(1, volume * settings.volume));
+    // Don't queue up a backlog: the newest line wins.
+    if (speechSynthesis.speaking) speechSynthesis.cancel();
+    speechSynthesis.speak(u);
+  } catch { /* speech not available */ }
+}
+
+/** Stop talking (round over, menu). */
+export function hush() { try { window.speechSynthesis?.cancel(); } catch { /* ignore */ } }

@@ -15,6 +15,9 @@ const DEFAULTS = {
   quality: 'medium',  // 'low' | 'medium' | 'high'
   fov: 78,            // Thief camera field of view (degrees)
   motionBlur: true,
+  subtitles: true,      // guard speech
+  soundCaptions: true,  // [door creaks] style captions for important sounds
+  voices: true,         // spoken guard lines (browser speech synthesis)
 };
 
 /** What each graphics preset changes. */

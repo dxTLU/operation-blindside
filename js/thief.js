@@ -1005,6 +1005,7 @@ export class Thief {
   }
 
   _render(dt) {
+    const caughtFade = this.caughtSeq ? this._caughtCamera(dt) : 0;
     // ---- Camera: smoothed look (trails the mouse), roll from turning, bob ----
     const prevViewYaw = this.viewYaw;
     this.viewYaw = lerp(this.viewYaw, this.yaw, damp(16, dt));
@@ -1098,7 +1099,7 @@ export class Thief {
       static: this.staticFx,
       motion: this.turnSpeed + (this.sprinting && this.moving ? 0.15 : 0),
       motionBlur: settings.motionBlur && this.quality.blur,
-      blackout: Math.min(1, this.collapse / CFG.COLLAPSE_TIME),
+      blackout: Math.max(caughtFade, Math.min(1, this.collapse / CFG.COLLAPSE_TIME)),
       panic: this.panic,
       pulse: this.pulse,
       blur: clamp(this.gasTime / 2, 0, 1),
