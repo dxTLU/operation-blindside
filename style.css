@@ -80,7 +80,12 @@ input#code {
 #hud-rec { position: absolute; top: 4.5vh; left: 6vw; letter-spacing: 2px; }
 #hud-rec .blink { color: #ff3b3b; animation: blink 1s steps(2) infinite; }
 #hud-time { position: absolute; top: 4.5vh; right: 6vw; letter-spacing: 1px; }
-#hud-batt { position: absolute; bottom: 5vh; right: 6vw; font-size: 14px; opacity: 0.85; }
+#hud-batt { position: absolute; bottom: 5vh; right: 6vw; font-size: 14px; opacity: 0.85; text-align: right; line-height: 1.5; }
+#hud-batt.low { color: #ff7a6a; animation: blink 0.8s steps(2) infinite; }
+#hud-batt.low .batt i { background: #ff7a6a; }
+.batt i.off { background: transparent !important; }
+#hud-mode { margin-left: 14px; font-size: 14px; opacity: 0.85; }
+.dim-hud { opacity: 0.6; font-size: 12px; }
 .batt { display: inline-flex; gap: 2px; border: 1px solid #e6fff0; padding: 2px; margin-right: 6px; vertical-align: middle; position: relative; }
 .batt::after { content: ""; position: absolute; right: -4px; top: 4px; width: 3px; height: 6px; background: #e6fff0; }
 .batt i { width: 6px; height: 10px; background: #e6fff0; }
@@ -94,7 +99,7 @@ input#code {
 #stamina div { height: 100%; background: #e6fff0; }
 #stamina.empty div { background: #ff5a5a; }
 .overlay-text {
-  position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; pointer-events: auto;
+  position: absolute; inset: 0; display: flex; flex-direction: column; gap: 18px; align-items: center; justify-content: center; pointer-events: auto;
   background: rgba(0,0,0,0.5); font-size: 28px; letter-spacing: 6px; cursor: pointer;
 }
 
@@ -138,3 +143,15 @@ input#code {
 
 .btn.small-btn { font-size: 11px; padding: 3px 8px; color: var(--cyan); border-color: var(--cyan); }
 .btn.small-btn:hover { background: var(--cyan); color: #000; }
+
+/* ---------- Settings ---------- */
+#settings { z-index: 40; }
+.settings-panel { max-width: 460px; }
+.settings-panel label, .settings-panel .label { display: block; margin: 12px 0 4px; font-size: 13px; letter-spacing: 1px; }
+.settings-panel label span { float: right; color: #fff; }
+.settings-panel input[type=range] { width: 100%; accent-color: var(--green); margin-top: 6px; }
+.settings-panel label.check { cursor: pointer; }
+.settings-panel input[type=checkbox] { accent-color: var(--green); margin-right: 8px; }
+.seg { display: flex; gap: 6px; }
+.seg .btn { flex: 1; }
+.seg .btn.active { background: var(--green); color: #000; }

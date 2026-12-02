@@ -6,8 +6,21 @@
 //   Overseer   : AUDIO INTERCEPT chain for the incoming stream:
 //                gain -> low-pass 4 kHz -> bit-crush/distortion -> speakers,
 //                plus a noise bed and an analyser for the level meter.
+// Realism: sounds that come FROM somewhere (doors, alarm, vent, drops, light
+// relays, distant metal) go through HRTF PannerNodes, so with headphones you
+// hear direction and distance. Everything is also sent into per-room
+// convolution reverb (corridor, small room, big vault, dead server room) that
+// crossfades as the Thief walks between rooms.
 // The AudioContext is only created from a click (browsers require a gesture).
 // =============================================================================
+
+// Reverb presets: decay time (s), damping (low-pass Hz), wet level, pre-delay (s)
+export const REVERBS = {
+  small:    { time: 0.8, damp: 5000, wet: 0.22, pre: 0.008 },
+  corridor: { time: 1.8, damp: 6500, wet: 0.34, pre: 0.015 },
+  large:    { time: 2.9, damp: 3500, wet: 0.40, pre: 0.030 },
+  dead:     { time: 0.4, damp: 2500, wet: 0.12, pre: 0.004 },
+};
 import { clamp } from './state.js';
 
 class AudioEngine {
@@ -44,7 +57,104 @@ class AudioEngine {
     this.echoIn.connect(delay); delay.connect(fbLp); fbLp.connect(fb); fb.connect(delay);
     fbLp.connect(this.master);
 
+    // ---- Per-room reverb: one convolver per preset, crossfaded by room ----
+    this.verbIn = ctx.createGain();
+    this.verbs = {};
+    for (const name in REVERBS) {
+      const p = REVERBS[name];
+      const conv = ctx.createConvolver();
+      conv.buffer = this._impulse(p.time, p.damp, p.pre);
+      const wet = ctx.createGain(); wet.gain.value = 0;
+      this.verbIn.connect(conv).connect(wet).connect(this.master);
+      this.verbs[name] = { wet, level: p.wet };
+    }
+    this.room = null;
+    this.setRoom('small');
+    this.lpos = { x: 0, y: 1.6, z: 0 };
+
     this.ready = true;
+  }
+
+  /** Synthesize a stereo impulse response: decaying, darkening noise + early reflections. */
+  _impulse(seconds, dampHz, pre) {
+    const ctx = this.ctx, sr = ctx.sampleRate;
+    const len = Math.floor(sr * (seconds + pre));
+    const buf = ctx.createBuffer(2, len, sr);
+    for (let ch = 0; ch < 2; ch++) {
+      const d = buf.getChannelData(ch);
+      let lp = 0;
+      for (let i = Math.floor(pre * sr); i < len; i++) {
+        const t = i / sr - pre;
+        const env = Math.exp(-6.9 * t / seconds);            // -60 dB at `seconds`
+        // The tail gets darker as it decays (air + soft surfaces absorb highs).
+        const fc = dampHz * (1 - 0.7 * Math.min(1, t / seconds));
+        const a = Math.exp(-2 * Math.PI * fc / sr);
+        lp = (1 - a) * (Math.random() * 2 - 1) + a * lp;
+        d[i] = lp * env;
+      }
+      // A few discrete early reflections (walls close by)
+      for (let k = 0; k < 6; k++) {
+        const i = Math.floor((pre + 0.004 + Math.random() * 0.05) * sr);
+        if (i < len) d[i] += (Math.random() < 0.5 ? -1 : 1) * (0.6 - k * 0.08);
+      }
+    }
+    return buf;
+  }
+
+  /** Crossfade to a room's reverb ('small' | 'corridor' | 'large' | 'dead'). */
+  setRoom(name) {
+    if (!this.ctx || !REVERBS[name] || this.room === name) return;
+    this.room = name;
+    for (const n in this.verbs) {
+      this.verbs[n].wet.gain.setTargetAtTime(n === name ? this.verbs[n].level : 0, this.now, 0.35);
+    }
+  }
+
+  /** Master volume 0..1 (from settings). */
+  setVolume(v) { if (this.master) this.master.gain.setTargetAtTime(v, this.now, 0.05); }
+
+  /** Move the ears: position + forward/up vectors (call every frame from the camera). */
+  setListener(p, f, u) {
+    if (!this.ready) return;
+    const L = this.ctx.listener, t = this.now;
+    this.lpos = { x: p.x, y: p.y, z: p.z };
+    if (L.positionX) {
+      L.positionX.setTargetAtTime(p.x, t, 0.02); L.positionY.setTargetAtTime(p.y, t, 0.02); L.positionZ.setTargetAtTime(p.z, t, 0.02);
+      L.forwardX.setTargetAtTime(f.x, t, 0.02); L.forwardY.setTargetAtTime(f.y, t, 0.02); L.forwardZ.setTargetAtTime(f.z, t, 0.02);
+      L.upX.setTargetAtTime(u.x, t, 0.02); L.upY.setTargetAtTime(u.y, t, 0.02); L.upZ.setTargetAtTime(u.z, t, 0.02);
+    } else { // Firefox/Safari fallback
+      L.setPosition(p.x, p.y, p.z); L.setOrientation(f.x, f.y, f.z, u.x, u.y, u.z);
+    }
+  }
+
+  /** An HRTF panner placed in the world. */
+  panner(pos, { ref = 1.5, rolloff = 1.2, max = 60 } = {}) {
+    const pn = this.ctx.createPanner();
+    pn.panningModel = 'HRTF';
+    pn.distanceModel = 'inverse';
+    pn.refDistance = ref; pn.rolloffFactor = rolloff; pn.maxDistance = max;
+    if (pos) this.placePanner(pn, pos);
+    return pn;
+  }
+
+  placePanner(pn, pos) {
+    if (pn.positionX) {
+      pn.positionX.value = pos.x; pn.positionY.value = pos.y ?? 1.2; pn.positionZ.value = pos.z;
+    } else pn.setPosition(pos.x, pos.y ?? 1.2, pos.z);
+  }
+
+  /**
+   * Output bus for a one-shot sound. With `pos` it is positional (HRTF);
+   * without, it plays "in your head". `send` = how much goes into room reverb.
+   */
+  out(pos = null, send = 0.4, opts) {
+    const node = pos ? this.panner(pos, opts) : this.ctx.createGain();
+    node.connect(this.master);
+    if (send > 0) {
+      const s = this.ctx.createGain(); s.gain.value = send;
+      node.connect(s).connect(this.verbIn);
+    }
+    return node;
   }
 
   get now() { return this.ctx.currentTime; }
@@ -81,14 +191,15 @@ class AudioEngine {
     const g = ctx.createGain();
     const vol = (crouch ? 0.08 : sprint ? 0.4 : 0.2) * (0.8 + Math.random() * 0.4);
     this.env(g, vol, 0.005, 0.09);
-    src.connect(lp).connect(g).connect(this.master);
+    const bus = this.out(null, crouch ? 0.25 : 0.6);
+    src.connect(lp).connect(g).connect(bus);
     src.start(t, Math.random() * 1.5, 0.15);
     // Thump
     const o = ctx.createOscillator(); o.type = 'sine';
     o.frequency.setValueAtTime(90 + Math.random() * 20, t);
     o.frequency.exponentialRampToValueAtTime(45, t + 0.08);
     const og = ctx.createGain(); this.env(og, vol * 0.8, 0.003, 0.08);
-    o.connect(og).connect(this.master); o.start(t); o.stop(t + 0.12);
+    o.connect(og).connect(bus); o.start(t); o.stop(t + 0.12);
   }
 
   /** Persistent creak voice; call creakUpdate(speed) every frame while dragging. */
@@ -107,16 +218,19 @@ class AudioEngine {
     const out = ctx.createGain(); out.gain.value = 0;
     osc.connect(bp).connect(out);
     n.connect(nbp).connect(ng).connect(out);
-    out.connect(this.master);
-    out.connect(this.echoIn);
+    const pan = this.panner(null, { ref: 1.2 });
+    out.connect(pan).connect(this.master);
+    const send = ctx.createGain(); send.gain.value = 0.7;
+    pan.connect(send).connect(this.verbIn);
     osc.start(); lfo.start(); n.start();
-    this.creak = { osc, bp, out };
+    this.creak = { osc, bp, out, pan };
   }
 
   /** speed in degrees/second, angle in degrees (sweeps the filter). */
-  creakUpdate(speed, angle, threshold) {
+  creakUpdate(speed, angle, threshold, pos) {
     if (!this.ready) return;
     this._ensureCreak();
+    if (pos) this.placePanner(this.creak.pan, { x: pos.x, y: 1.9, z: pos.z });
     const t = this.now;
     const over = clamp((speed - threshold) / 220, 0, 1);
     const vol = speed > threshold ? 0.08 + over * 0.45 : 0;
@@ -126,32 +240,33 @@ class AudioEngine {
   }
 
   /** Short heavy thud (locked door, dropped gold). */
-  thud(vol = 0.6, freq = 70) {
+  thud(vol = 0.6, freq = 70, pos = null) {
     if (!this.ready) return;
     const ctx = this.ctx, t = this.now;
+    const bus = this.out(pos, 0.7);
     const o = ctx.createOscillator(); o.type = 'sine';
     o.frequency.setValueAtTime(freq * 1.6, t);
     o.frequency.exponentialRampToValueAtTime(freq * 0.6, t + 0.25);
     const g = ctx.createGain(); this.env(g, vol, 0.004, 0.3);
-    o.connect(g).connect(this.master); o.start(t); o.stop(t + 0.4);
+    o.connect(g).connect(bus); o.start(t); o.stop(t + 0.4);
     const n = this.noise(); const lp = ctx.createBiquadFilter();
     lp.type = 'lowpass'; lp.frequency.value = 700;
     const ng = ctx.createGain(); this.env(ng, vol * 0.6, 0.002, 0.12);
-    n.connect(lp).connect(ng).connect(this.master); n.start(t, 0, 0.2);
-    ng.connect(this.echoIn);
+    n.connect(lp).connect(ng).connect(bus); n.start(t, 0, 0.2);
   }
 
   /** Metal rattle of a locked handle. */
-  rattle() {
+  rattle(pos = null) {
     if (!this.ready) return;
+    const bus = this.out(pos, 0.5);
     for (let i = 0; i < 4; i++) {
       const t = this.now + i * 0.045;
       const n = this.noise(); const bp = this.ctx.createBiquadFilter();
       bp.type = 'bandpass'; bp.frequency.value = 3000 + Math.random() * 1500; bp.Q.value = 6;
       const g = this.ctx.createGain(); this.env(g, 0.25, 0.001, 0.04, t);
-      n.connect(bp).connect(g).connect(this.master); n.start(t, Math.random(), 0.06);
+      n.connect(bp).connect(g).connect(bus); n.start(t, Math.random(), 0.06);
     }
-    this.thud(0.35, 90);
+    this.thud(0.35, 90, pos);
   }
 
   /** Loot pickup chime-ish click. */
@@ -161,7 +276,7 @@ class AudioEngine {
     const n = this.noise(); const bp = this.ctx.createBiquadFilter();
     bp.type = 'bandpass'; bp.frequency.value = freq; bp.Q.value = 4;
     const g = this.ctx.createGain(); this.env(g, vol, 0.001, 0.025);
-    n.connect(bp).connect(g).connect(this.master);
+    n.connect(bp).connect(g).connect(this.out(null, 0.2));
     if (this.breathSend) g.connect(this.breathSend);
     n.start(t, Math.random(), 0.04);
   }
@@ -176,6 +291,8 @@ class AudioEngine {
     const g = ctx.createGain(); g.gain.value = 0;
     n.connect(bp).connect(hp).connect(g);
     g.connect(this.master);
+    const send = ctx.createGain(); send.gain.value = 0.15;
+    g.connect(send).connect(this.verbIn);
     n.start();
     this.breath = { g, bp, phase: 0 };
     // If the outgoing "bug" stream exists, breathing leaks into it too.
@@ -245,18 +362,21 @@ class AudioEngine {
 
   metalPing() {
     const ctx = this.ctx, t = this.now;
+    // Somewhere in the building, 6-15 m away, in a random direction.
+    const a = Math.random() * Math.PI * 2, d = 6 + Math.random() * 9;
+    const bus = this.out({ x: this.lpos.x + Math.cos(a) * d, y: 2.6, z: this.lpos.z + Math.sin(a) * d }, 1.0, { ref: 3, rolloff: 0.8 });
     // Two inharmonic partials = clangy metal.
     const base = 180 + Math.random() * 300;
     [1, 2.76, 5.4].forEach((m, i) => {
       const o = ctx.createOscillator(); o.type = 'sine'; o.frequency.value = base * m;
       const g = ctx.createGain(); this.env(g, 0.03 / (i + 1), 0.002, 1.2, t);
-      o.connect(g); g.connect(this.echoIn); g.connect(this.master);
+      o.connect(g); g.connect(this.echoIn); g.connect(bus);
       o.start(t); o.stop(t + 1.4);
     });
   }
 
   /** Siren for `dur` seconds. */
-  alarm(dur = 5) {
+  alarm(dur = 5, pos = null) {
     if (!this.ready) return;
     const ctx = this.ctx, t = this.now;
     const o = ctx.createOscillator(); o.type = 'square';
@@ -270,13 +390,13 @@ class AudioEngine {
     g.gain.linearRampToValueAtTime(0.22, t + 0.1);
     g.gain.setValueAtTime(0.22, t + dur - 0.3);
     g.gain.linearRampToValueAtTime(0.0001, t + dur);
-    o.connect(lp).connect(g).connect(this.master);
-    g.connect(this.echoIn);
+    // Loud everywhere (low rolloff) but clearly coming from the beacon.
+    o.connect(lp).connect(g).connect(this.out(pos, 0.8, { ref: 5, rolloff: 0.6 }));
     o.start(t); lfo.start(t); o.stop(t + dur); lfo.stop(t + dur);
   }
 
   /** Gas vent hiss for `dur` seconds (+ coughing via cough()). */
-  hiss(dur = 6, vol = 0.25) {
+  hiss(dur = 6, vol = 0.25, pos = null) {
     if (!this.ready) return;
     const ctx = this.ctx, t = this.now;
     const n = this.noise(true);
@@ -286,7 +406,7 @@ class AudioEngine {
     g.gain.linearRampToValueAtTime(vol, t + 0.3);
     g.gain.setValueAtTime(vol, t + dur - 1);
     g.gain.linearRampToValueAtTime(0.0001, t + dur);
-    n.connect(hp).connect(g).connect(this.master);
+    n.connect(hp).connect(g).connect(this.out(pos, 0.5, { ref: 2.5, rolloff: 1 }));
     n.start(t); n.stop(t + dur);
   }
 
@@ -297,14 +417,44 @@ class AudioEngine {
       const n = this.noise(); const bp = this.ctx.createBiquadFilter();
       bp.type = 'bandpass'; bp.frequency.value = 450 + Math.random() * 200; bp.Q.value = 1.5;
       const g = this.ctx.createGain(); this.env(g, 0.5, 0.01, 0.2, t);
-      n.connect(bp).connect(g).connect(this.master);
+      n.connect(bp).connect(g).connect(this.out(null, 0.4));
       if (this.breathSend) g.connect(this.breathSend);
       n.start(t, Math.random(), 0.3);
     }
   }
 
   /** Heavy shutter slam for the lockdown. */
-  slam() { this.thud(0.9, 50); setTimeout(() => this.thud(0.6, 60), 180); }
+  slam(pos = null) { this.thud(0.9, 50, pos); setTimeout(() => this.thud(0.6, 60, pos), 180); }
+
+  /** Relay clunk + brief buzz when a light is switched (positional, at the lamp). */
+  clunk(pos, on) {
+    if (!this.ready) return;
+    const t = this.now, bus = this.out(pos, 0.5, { ref: 1.5 });
+    const n = this.noise(); const bp = this.ctx.createBiquadFilter();
+    bp.type = 'bandpass'; bp.frequency.value = 1800; bp.Q.value = 2;
+    const g = this.ctx.createGain(); this.env(g, 0.35, 0.001, 0.05, t);
+    n.connect(bp).connect(g).connect(bus); n.start(t, Math.random(), 0.08);
+    // Mains buzz (100 Hz) that dies or starts with the light
+    const o = this.ctx.createOscillator(); o.type = 'sawtooth'; o.frequency.value = 100;
+    const lp = this.ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 600;
+    const og = this.ctx.createGain();
+    og.gain.setValueAtTime(on ? 0.0001 : 0.05, t);
+    og.gain.exponentialRampToValueAtTime(on ? 0.04 : 0.0001, t + (on ? 0.15 : 0.4));
+    og.gain.exponentialRampToValueAtTime(0.0001, t + 0.6);
+    o.connect(lp).connect(og).connect(bus); o.start(t); o.stop(t + 0.65);
+  }
+
+  /** Electronic chirp/whine of the night-vision tube switching on/off. */
+  nvSwitch(on) {
+    if (!this.ready) return;
+    const t = this.now;
+    const o = this.ctx.createOscillator(); o.type = 'sine';
+    o.frequency.setValueAtTime(on ? 3000 : 9000, t);
+    o.frequency.exponentialRampToValueAtTime(on ? 9500 : 2500, t + 0.35);
+    const g = this.ctx.createGain(); this.env(g, 0.03, 0.01, 0.35, t);
+    o.connect(g).connect(this.master); o.start(t); o.stop(t + 0.4);
+    this.click(0.2, 1500);
+  }
 
   /** UI blip for the Overseer terminal. */
   blip(freq = 880, vol = 0.06, dur = 0.08) {

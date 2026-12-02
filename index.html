@@ -48,6 +48,7 @@
         <button class="btn" id="btn-local-host">LOCAL TEST: OVERSEER TAB</button>
         <button class="btn" id="btn-local-join">LOCAL TEST: THIEF TAB</button>
         <button class="btn" id="btn-help">HOW TO PLAY</button>
+        <button class="btn" id="btn-settings">SETTINGS</button>
       </div>
       <p class="dim small">Desktop Chrome/Edge · headphones recommended (prevents mic feedback) · LOCAL TEST runs two tabs of this browser without internet (no voice).</p>
       <div id="menu-status" class="dim"></div>
@@ -61,7 +62,8 @@
       <h3>THIEF</h3>
       <ul>
         <li><b>WASD</b> move · <b>Mouse</b> look · <b>Shift</b> sprint · <b>Ctrl</b> toggle crouch (or hold <b>C</b>)</li>
-        <li><b>F</b> flashlight · <b>E</b> pick up / drop loot · <b>Esc</b> release mouse · <b>F9</b> shadows on/off</li>
+        <li><b>F</b> flashlight · <b>N</b> night vision / colour · <b>E</b> pick up / drop loot · <b>O</b> settings · <b>Esc</b> release mouse · <b>F9</b> shadows on/off</li>
+        <li><b>Night vision</b> sees in the dark without your flashlight (an invisible IR lamp), but drains its battery in 90 s. <b>Colour</b> mode is realistic, adapts its exposure slowly, and recharges the battery — but you'll need the flashlight, which cameras can see.</li>
         <li><b>Doors:</b> aim at a door, <b>hold left mouse</b> and move the mouse sideways. Move it <b>slowly</b> — fast doors creak and the Overseer hears them.</li>
         <li>Steal the <b>gold bar</b> (heavy: no flashlight, no sprint) or the <b>documents</b> from the VAULT and bring them back to the green <b>EXIT</b> zone.</li>
         <li>Your microphone is bugged. The more you panic, the louder it transmits. Keep calm. Keep quiet.</li>
@@ -80,13 +82,16 @@
   <!-- ======================= THIEF VIEW ======================= -->
   <canvas id="game"></canvas>
   <div id="hud-thief" class="hidden">
-    <div id="hud-rec"><span class="blink">●</span> REC</div>
+    <div id="hud-rec"><span class="blink">●</span> REC <span id="hud-mode">NV  IR ON</span></div>
     <div id="hud-time">----</div>
-    <div id="hud-batt"><span class="batt"><i></i><i></i><i></i></span> BODYCAM-07</div>
+    <div id="hud-batt"><span class="batt"><i></i><i></i><i></i><i></i></span> <span id="hud-batt-pct">NV 100%</span><br><span class="dim-hud">BODYCAM-07</span></div>
     <div id="crosshair"></div>
     <div id="hint"></div>
     <div id="stamina" class="hidden"><div></div></div>
-    <div id="lock-overlay" class="overlay-text hidden">CLICK TO RESUME</div>
+    <div id="lock-overlay" class="overlay-text hidden">
+      <div>CLICK TO RESUME</div>
+      <button class="btn" id="btn-pause-settings">SETTINGS</button>
+    </div>
   </div>
 
   <!-- ======================= OVERSEER VIEW ======================= -->
@@ -95,6 +100,7 @@
       <span class="title">BLINDSIDE // FACILITY CONTROL</span>
       <span id="ov-code"></span>
       <button class="btn small-btn hidden" id="btn-copy">COPY INVITE LINK</button>
+      <button class="btn small-btn" id="btn-ov-settings">SETTINGS</button>
       <span id="ov-status" class="status">OFFLINE</span>
       <span id="ov-clock">T+00:00</span>
     </header>
@@ -111,6 +117,32 @@
       <section id="ov-logwrap"><h3>EVENT LOG</h3><div id="log"></div></section>
     </div>
     <div class="scanlines"></div>
+  </div>
+
+  <!-- ======================= SETTINGS ======================= -->
+  <div id="settings" class="overlay hidden">
+    <div class="panel settings-panel">
+      <h2>SETTINGS</h2>
+      <label>MOUSE SENSITIVITY <span id="set-sens-v"></span>
+        <input type="range" id="set-sens" min="0.2" max="3" step="0.05"></label>
+      <label class="check"><input type="checkbox" id="set-invert"> INVERT MOUSE Y</label>
+      <label>MASTER VOLUME <span id="set-vol-v"></span>
+        <input type="range" id="set-vol" min="0" max="1" step="0.01"></label>
+      <label>FIELD OF VIEW <span id="set-fov-v"></span>
+        <input type="range" id="set-fov" min="60" max="100" step="1"></label>
+      <div class="label">GRAPHICS QUALITY</div>
+      <div id="set-quality" class="seg">
+        <button class="btn" data-q="low">LOW</button>
+        <button class="btn" data-q="medium">MEDIUM</button>
+        <button class="btn" data-q="high">HIGH</button>
+      </div>
+      <p class="dim small">LOW: no shadows, lower resolution, no motion blur · MEDIUM: 1024 px shadows · HIGH: 2048 px shadows, sharper (up to 1.5× pixel ratio)</p>
+      <label class="check"><input type="checkbox" id="set-blur"> MOTION BLUR</label>
+      <div class="menu-row">
+        <button class="btn" id="set-close">DONE</button>
+        <button class="btn" id="set-reset">RESET DEFAULTS</button>
+      </div>
+    </div>
   </div>
 
   <!-- ======================= SHARED OVERLAYS ======================= -->

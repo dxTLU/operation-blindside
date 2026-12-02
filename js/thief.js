@@ -6,6 +6,10 @@
 //   * Hold left mouse on a door and move the mouse sideways to swing it.
 //     Fast = creak (heard by the Overseer), slow = silent.
 //   * Stamina, panic (drives post-FX, breathing, mic gain)
+//   * N switches vision: NIGHT VISION (drains a battery, sees in the dark via
+//     an invisible IR illuminator) or COLOUR (realistic, auto-exposure; the
+//     flashlight is your main light). The battery recharges in colour mode.
+//   * Visible hands hold the flashlight / loot (hands.js).
 //   * Reacts to Overseer messages: lights, door locks, traps, caught.
 // =============================================================================
 import * as THREE from 'three';
@@ -13,6 +17,12 @@ import { buildWorld, layout, resolveCircle, roomAt, doorById, doorHinge, doorDir
 import { BodycamFX } from './postfx.js';
 import { audio } from './audio.js';
 import { MSG, CFG, clamp, lerp, damp, toast, showEndScreen, requestLock } from './state.js';
+import { Hands } from './hands.js';
+import { settings, onSettings, QUALITY, openSettings, settingsOpen } from './settings.js';
+
+const NV_DRAIN = 1 / 90;      // full battery lasts 90 s of night vision
+const NV_RECHARGE = 1 / 150;  // and takes 150 s to refill in colour mode
+const NV_MIN_TO_START = 0.12; // can't switch NV back on below 12%
 
 export class Thief {
   /**
@@ -28,7 +38,6 @@ export class Thief {
 
     // ---- Renderer / scene / camera ----
     this.renderer = new THREE.WebGLRenderer({ canvas: this.canvas, antialias: false, powerPreference: 'high-performance' });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, CFG.MAX_PIXEL_RATIO));
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.scene = new THREE.Scene();
@@ -40,6 +49,18 @@ export class Thief {
 
     this.world = buildWorld(this.scene, { shadows: true });
     this.fx = new BodycamFX(this.renderer, this.scene, this.camera);
+    this.scene.add(this.camera);           // the camera carries the hands
+    this.hands = new Hands(this.camera);
+    // Dim fill light near the body so the hands are never pure black.
+    const fill = new THREE.PointLight(0xfff4e8, 0.18, 1.0, 2);
+    fill.position.set(0, 0.05, -0.15);
+    this.camera.add(fill);
+
+    // ---- Vision ----
+    this.mode = 0;                         // 0 = night vision, 1 = colour
+    this.nvBattery = 1;
+    this.staticFx = 0;                     // interference burst on switching
+    this.turnSpeed = 0;
 
     // ---- Player state ----
     const s = layout.spawn;
@@ -75,11 +96,11 @@ export class Thief {
 
     this._buildFlashlight();
     this._bindInput();
-    this.onResize();
+    onSettings(s => this._applySettings(s));
     window.addEventListener('resize', () => this.onResize());
 
     document.getElementById('hud-thief').classList.remove('hidden');
-    this._hint('WASD move · SHIFT sprint · CTRL toggle crouch (or hold C) · F flashlight · E grab loot\nHold LEFT MOUSE on a door and move the mouse to swing it — slowly, or it creaks.', 9000);
+    this._hint('WASD move · SHIFT sprint · CTRL crouch (or hold C) · F flashlight · N night vision · E loot · O settings\nHold LEFT MOUSE on a door and move the mouse to swing it — slowly, or it creaks.', 9000);
 
     this._loop = this._loop.bind(this);
     this.last = performance.now();
@@ -90,7 +111,8 @@ export class Thief {
   // Flashlight: SpotLight + additive cone mesh + dust motes
   // ---------------------------------------------------------------------------
   _buildFlashlight() {
-    const spot = new THREE.SpotLight(0xffffff, 90, 25, 0.4, 0.6, 2);
+    const spot = new THREE.SpotLight(0xfff8ee, 70, 25, 0.45, 0.35, 2);
+    spot.map = this._flashlightCookie();   // real-torch beam pattern (needs shadows on)
     spot.castShadow = true;
     spot.shadow.mapSize.set(1024, 1024);
     spot.shadow.camera.near = 0.2;
@@ -98,6 +120,13 @@ export class Thief {
     spot.shadow.bias = -0.0015;
     this.scene.add(spot, spot.target);
     this.spot = spot;
+
+    // Infrared illuminator for night vision: wide, soft, invisible to the
+    // naked eye (only exists in NV mode, no shadows, doesn't count as a light
+    // the cameras would notice).
+    this.ir = new THREE.SpotLight(0xffffff, 22, 14, 0.95, 1.0, 2);
+    this.ir.castShadow = false;
+    this.scene.add(this.ir, this.ir.target);
 
     // Fake volumetric beam: an open cone, brightest near the lens, fading out.
     const len = 9, radius = Math.tan(0.4) * len;
@@ -161,6 +190,36 @@ export class Thief {
     this.dustInit = false;
   }
 
+  /** Procedural "cookie" texture: what a cheap LED torch beam looks like —
+   *  a bright soft hotspot, a dimmer spill, a faint ring and smudges. */
+  _flashlightCookie() {
+    const S = 256, c = document.createElement('canvas');
+    c.width = c.height = S;
+    const g = c.getContext('2d');
+    g.fillStyle = '#000'; g.fillRect(0, 0, S, S);
+    const R = S / 2;
+    const grad = g.createRadialGradient(R, R, 0, R, R, R);
+    grad.addColorStop(0.00, 'rgb(255,255,255)');
+    grad.addColorStop(0.18, 'rgb(240,240,240)');
+    grad.addColorStop(0.32, 'rgb(150,150,150)');  // hotspot edge
+    grad.addColorStop(0.50, 'rgb(70,70,70)');     // spill
+    grad.addColorStop(0.66, 'rgb(90,90,90)');     // reflector ring
+    grad.addColorStop(0.74, 'rgb(45,45,45)');
+    grad.addColorStop(0.97, 'rgb(0,0,0)');
+    g.fillStyle = grad; g.fillRect(0, 0, S, S);
+    // Lens smudges / reflector imperfections
+    for (let i = 0; i < 30; i++) {
+      const a = Math.random() * Math.PI * 2, r = Math.random() * R * 0.6;
+      const x = R + Math.cos(a) * r, y = R + Math.sin(a) * r, rr = 6 + Math.random() * 20;
+      const sg = g.createRadialGradient(x, y, 0, x, y, rr);
+      sg.addColorStop(0, `rgba(0,0,0,${0.05 + Math.random() * 0.08})`); sg.addColorStop(1, 'rgba(0,0,0,0)');
+      g.fillStyle = sg; g.fillRect(x - rr, y - rr, rr * 2, rr * 2);
+    }
+    const tex = new THREE.CanvasTexture(c);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    return tex;
+  }
+
   _respawnDust(i, origin, dir) {
     // Random point inside the beam cone.
     const t = 0.6 + Math.random() * 6;
@@ -203,9 +262,10 @@ export class Thief {
   // ---------------------------------------------------------------------------
   _bindInput() {
     const lockOverlay = document.getElementById('lock-overlay');
-    const lock = () => { if (!this.over && !this.paused) requestLock(this.canvas); };
+    const lock = () => { if (!this.over && !this.paused && !settingsOpen()) requestLock(this.canvas); };
     this.canvas.addEventListener('click', lock);
     lockOverlay.addEventListener('click', lock);
+    document.getElementById('btn-pause-settings').addEventListener('click', e => { e.stopPropagation(); this.openSettings(); });
     document.addEventListener('pointerlockchange', () => {
       const locked = document.pointerLockElement === this.canvas;
       lockOverlay.classList.toggle('hidden', locked || this.over || this.paused);
@@ -213,11 +273,13 @@ export class Thief {
     });
 
     window.addEventListener('keydown', e => {
-      if (this.over || this.paused) return;
+      if (this.over || this.paused || settingsOpen()) return;
       this.keys[e.code] = true;
       if ((e.code === 'ControlLeft' || e.code === 'ControlRight') && !e.repeat) this.crouchToggle = !this.crouchToggle;
       if (e.code === 'KeyF' && !e.repeat) this.toggleFlashlight();
       if (e.code === 'KeyE' && !e.repeat) this.interact();
+      if (e.code === 'KeyN' && !e.repeat) this.toggleVision();
+      if (e.code === 'KeyO' && !e.repeat) this.openSettings();
       if (e.code === 'F9') {
         e.preventDefault();
         this.renderer.shadowMap.enabled = !this.renderer.shadowMap.enabled;
@@ -242,9 +304,57 @@ export class Thief {
     document.addEventListener('mousemove', e => {
       if (document.pointerLockElement !== this.canvas || this.over || this.paused) return;
       if (this.grab) { this._dragDoor(e.movementX); return; } // look is frozen while dragging
-      this.yaw -= e.movementX * 0.0022;
-      this.pitch = clamp(this.pitch - e.movementY * 0.0022, -1.35, 1.35);
+      const sens = 0.0022 * settings.sensitivity;
+      this.yaw -= e.movementX * sens;
+      this.pitch = clamp(this.pitch - e.movementY * sens * (settings.invertY ? -1 : 1), -1.35, 1.35);
     });
+  }
+
+  /** Apply graphics/mouse settings (called at start and whenever they change). */
+  _applySettings(s) {
+    const q = QUALITY[s.quality];
+    this.quality = q;
+    const pr = Math.min(window.devicePixelRatio, q.pixelRatio, CFG.MAX_PIXEL_RATIO);
+    this.renderer.setPixelRatio(pr);
+    this.fx.setPixelRatio(pr);
+    this.renderer.shadowMap.enabled = q.shadows;
+    this.spot.castShadow = q.shadows;
+    if (this.spot.shadow.mapSize.x !== q.shadowSize) {
+      this.spot.shadow.mapSize.set(q.shadowSize, q.shadowSize);
+      this.spot.shadow.map?.dispose();
+      this.spot.shadow.map = null;
+    }
+    this.dust.geometry.setDrawRange(0, q.dust);
+    this.camera.fov = s.fov;
+    this.onResize();
+  }
+
+  /** N: switch between night vision and colour. */
+  toggleVision() {
+    if (this.mode === 1 && this.nvBattery < NV_MIN_TO_START) {
+      this._hint(`NV battery too low (${Math.round(this.nvBattery * 100)}%). Let it recharge.`, 2500);
+      audio.click(0.15, 600);
+      return;
+    }
+    this._setMode(this.mode === 0 ? 1 : 0);
+  }
+
+  openSettings() {
+    this.keys = {};
+    if (document.pointerLockElement) document.exitPointerLock();
+    openSettings(() => { if (!this.over && !this.paused) requestLock(this.canvas); });
+  }
+
+  _setMode(m) {
+    if (this.mode === m) return;
+    this.mode = m;
+    this.staticFx = 1;
+    audio.nvSwitch(m === 0);
+    if (!this.hintsShown.mode) {
+      this.hintsShown.mode = true;
+      this._hint(m === 1 ? 'COLOUR: realistic, battery recharges. Your flashlight is your eyes now.'
+        : 'NIGHT VISION: see in the dark without the flashlight. Drains the battery.', 4000);
+    }
   }
 
   _hint(text, ms = 4000) {
@@ -298,7 +408,7 @@ export class Thief {
       if (Math.abs(dx) > 2) {
         this.rattle[door.def.id] = 0.25;
         if (this.time - this.lastThud > 0.7) {
-          this.lastThud = this.time; audio.rattle();
+          this.lastThud = this.time; audio.rattle({ x: door.collider.cx, y: 1.1, z: door.collider.cz });
           this._noise(door.collider.cx, door.collider.cz, 'rattle:' + door.def.id, 4);
           if (!this.hintsShown.locked) { this.hintsShown.locked = true; this._hint('LOCKED. The Overseer controls the deadbolts.', 3000); }
         }
@@ -342,7 +452,7 @@ export class Thief {
     if (this.grab) {
       const door = this.world.doors[this.grab.id];
       const speed = this._doorSpeed();
-      audio.creakUpdate(speed, door.angle, CFG.CREAK_SPEED);
+      audio.creakUpdate(speed, door.angle, CFG.CREAK_SPEED, doorHinge(door.def));
       if (speed > CFG.CREAK_SPEED) {
         this._noise(door.collider.cx, door.collider.cz, 'creak:' + door.def.id, 1.5);
         if (!this.hintsShown.creak) { this.hintsShown.creak = true; this._hint('CREAK! Fast doors are heard by the Overseer.', 3000); }
@@ -358,7 +468,7 @@ export class Thief {
         if (!inWay) {
           this.world.setDoorAngle(id, door.angle - 160 * dt);
           this.doorDirty.add(id);
-          if (door.angle === 0) audio.thud(0.5, 60);
+          if (door.angle === 0) audio.thud(0.5, 60, { x: door.def.x, y: 1.2, z: door.def.z });
         }
       } else if (rattle !== 0 || this.rattle[id] !== undefined) {
         this.world.setDoorAngle(id, door.angle, rattle);
@@ -423,16 +533,12 @@ export class Thief {
     if (!best) return;
     this.held = best.def.id;
     best.state = 'held';
-    // Parent the mesh to the camera so it shows in the bottom of the view.
-    this.camera.add(best.mesh);
+    // Put it in the visible hands.
+    this.hands.hold(best.mesh, best.def.heavy);
     if (best.def.heavy) {
-      best.mesh.position.set(0, -0.38, -0.55);
-      best.mesh.rotation.set(0.2, 0, 0);
       this.flashOn = false;
       this._hint('Heavy! Two hands: no flashlight, no sprinting. E to drop (loud!). Get it to the EXIT.', 5000);
     } else {
-      best.mesh.position.set(0.25, -0.3, -0.5);
-      best.mesh.rotation.set(0.5, -0.4, 0);
       this._hint('Got the documents. Get back to the EXIT zone. E to drop.', 4000);
     }
     audio.click(0.25, 1200);
@@ -441,14 +547,16 @@ export class Thief {
 
   _drop() {
     const L = this.world.loot[this.held];
-    this.camera.remove(L.mesh);
+    L.mesh.removeFromParent();
+    L.mesh.castShadow = true;
+    L.mesh.scale.setScalar(1);
     this.scene.add(L.mesh);
     const fwd = new THREE.Vector3(-Math.sin(this.yaw), 0, -Math.cos(this.yaw));
     L.mesh.position.set(this.pos.x + fwd.x * 0.6, L.def.heavy ? 0.07 : 0.02, this.pos.z + fwd.z * 0.6);
     L.mesh.rotation.set(0, Math.random() * 3, 0);
     L.state = 'dropped';
     if (L.def.heavy) {
-      audio.thud(0.9, 80);
+      audio.thud(0.9, 80, { x: L.mesh.position.x, y: 0.1, z: L.mesh.position.z });
       this._noise(this.pos.x, this.pos.z, 'drop', 0.5);
       this.panic = Math.min(1, this.panic + 0.1);
     } else audio.click(0.15, 900);
@@ -486,6 +594,8 @@ export class Thief {
       case MSG.LIGHT: {
         const wasOn = this.world.lights[m.id]?.on;
         this.world.setLight(m.id, !!m.on);
+        const L = layout.lights.find(l => l.id === m.id);
+        if (L && wasOn !== !!m.on) audio.clunk({ x: L.x, y: 2.8, z: L.z }, !!m.on);
         if (wasOn && !m.on && this._nearRoomOf(m.id)) this.panic = Math.min(1, this.panic + 0.12);
         break;
       }
@@ -495,7 +605,7 @@ export class Thief {
         this.world.setDoorLocked(m.id, !!m.locked);
         if (m.locked) {
           const dx = door.def.x - this.pos.x, dz = door.def.z - this.pos.z, dist = Math.hypot(dx, dz);
-          if (dist < 12) audio.thud(0.4 * (1 - dist / 12), 110);
+          audio.thud(0.6, 110, { x: door.def.x, y: 1.1, z: door.def.z }); // deadbolt shoots home
           // Locked behind you = panic.
           const fwd = { x: -Math.sin(this.yaw), z: -Math.cos(this.yaw) };
           if (dist < 8 && (dx * fwd.x + dz * fwd.z) / (dist || 1) < 0.2) this.panic = Math.min(1, this.panic + 0.3);
@@ -505,14 +615,14 @@ export class Thief {
       case MSG.TRAP:
         if (m.id === 'alarm') {
           this.alarmTime = 5; this.world.alarm.active = 5;
-          audio.alarm(5); this.panic = Math.min(1, this.panic + 0.25);
+          audio.alarm(5, { x: layout.alarm.x, y: 2.8, z: layout.alarm.z }); this.panic = Math.min(1, this.panic + 0.25);
         } else if (m.id === 'gas') {
           const v = layout.vent;
           const d = Math.hypot(this.pos.x - v.x, this.pos.z - v.z);
-          audio.hiss(CFG.GAS_DURATION, d < 10 ? 0.3 : 0.06);
+          audio.hiss(CFG.GAS_DURATION, 0.45, { x: v.x, y: 3, z: v.z });
           if (d < 10) { this.gasTime = CFG.GAS_DURATION; this.panic = Math.min(1, this.panic + 0.3); }
         } else if (m.id === 'lockdown') {
-          audio.slam(); this.panic = Math.min(1, this.panic + 0.3);
+          audio.slam({ x: this.pos.x + 3, y: 1.5, z: this.pos.z }); this.panic = Math.min(1, this.panic + 0.3);
           this._hint('LOCKDOWN — every door is sealed.', 3000);
         }
         break;
@@ -569,9 +679,11 @@ export class Thief {
       if (L.mesh.parent !== this.scene) { L.mesh.removeFromParent(); this.scene.add(L.mesh); }
       L.mesh.position.set(L.def.x, L.def.y + (L.def.heavy ? 0.07 : 0.02), L.def.z);
       L.mesh.rotation.set(0, 0, 0);
+      L.mesh.scale.setScalar(1);
       L.state = 'home';
     }
     this.held = null; this.flashOn = true; this.crouchToggle = false;
+    this.mode = 0; this.nvBattery = 1; this.staticFx = 1;
     this.over = false; this.paused = false;
     this.last = performance.now();
     document.getElementById('endscreen').classList.add('hidden');
@@ -645,6 +757,21 @@ export class Thief {
       if (this.stamina > 0.3) this.exhausted = false;
     }
 
+    // ---- Night-vision battery ----
+    if (this.mode === 0) {
+      this.nvBattery = Math.max(0, this.nvBattery - NV_DRAIN * dt);
+      if (this.nvBattery <= 0) {
+        this._setMode(1);
+        this._hint('NV BATTERY DEAD — switched to colour. It recharges while NV is off.', 4000);
+        this.panic = Math.min(1, this.panic + 0.15);
+      }
+    } else {
+      this.nvBattery = Math.min(1, this.nvBattery + NV_RECHARGE * dt);
+    }
+    // Room acoustics follow the Thief
+    const here = roomAt(this.pos.x, this.pos.z);
+    if (here && here.reverb) audio.setRoom(here.reverb);
+
     // ---- Panic ----
     let rise = 0;
     if (this.exhausted) rise += 0.1;
@@ -717,6 +844,18 @@ export class Thief {
     bar.classList.toggle('empty', this.exhausted);
   }
 
+  _hudBatt(low) {
+    const pct = Math.round(this.nvBattery * 100);
+    const key = `${this.mode}|${pct}|${low}`;
+    if (key === this._battKey) return;
+    this._battKey = key;
+    document.getElementById('hud-mode').textContent = this.mode === 0 ? 'NV  IR ON' : 'COLOUR';
+    const bars = document.querySelectorAll('#hud-batt .batt i');
+    bars.forEach((b, i) => b.classList.toggle('off', this.nvBattery <= i / bars.length + 0.02));
+    document.getElementById('hud-batt-pct').textContent = `NV ${pct}%${this.mode === 1 && pct < 100 ? ' ▲' : ''}`;
+    document.getElementById('hud-batt').classList.toggle('low', low);
+  }
+
   /** Is the Thief currently visible to any security camera (cone + line of sight)? */
   _inCameraView() {
     const angles = {};
@@ -757,6 +896,9 @@ export class Thief {
     this.camera.rotation.set(this.viewPitch + idle, this.viewYaw, this.roll + bobX * 0.3);
     this.camera.updateMatrixWorld();
 
+    // How fast the view is turning (drives motion blur)
+    this.turnSpeed = lerp(this.turnSpeed, Math.min(1, Math.abs(turnRate) / 6), damp(10, dt));
+
     // ---- Flashlight: lags behind the camera a little more ----
     this.lightYaw = lerp(this.lightYaw, this.viewYaw, damp(9, dt));
     this.lightPitch = lerp(this.lightPitch, this.viewPitch, damp(9, dt));
@@ -764,13 +906,33 @@ export class Thief {
       -Math.sin(this.lightYaw) * Math.cos(this.lightPitch),
       Math.sin(this.lightPitch),
       -Math.cos(this.lightYaw) * Math.cos(this.lightPitch));
-    const right = new THREE.Vector3(Math.cos(this.viewYaw), 0, -Math.sin(this.viewYaw));
-    const origin = this.camera.position.clone().addScaledVector(right, 0.18).add(new THREE.Vector3(0, -0.15, 0));
     const on = this.flashOn && !this.heavy;
+
+    // ---- Hands: pose, sway (same lag as the beam), bob ----
+    this.hands.update({
+      dt, time: this.time, bobPhase: this.bobPhase, bobAmp: this.bobAmp,
+      lagYaw: this.lightYaw - this.viewYaw, lagPitch: this.lightPitch - this.viewPitch,
+      flashOn: on, heavy: !!this.heavy, docs: this.held === 'docs', reaching: !!this.grab,
+      sprint: this.sprinting && this.moving, crouch: this.crouching,
+    });
+    this.camera.updateMatrixWorld(true);
+    // The beam comes out of the flashlight lens in the right hand.
+    const origin = this.hands.lensWorld(new THREE.Vector3());
+
+    // Infrared illuminator (NV only) sits on the bodycam itself.
+    this.ir.visible = this.mode === 0;
+    const camFwd = new THREE.Vector3(0, 0, -1).applyQuaternion(this.camera.quaternion);
+    this.ir.position.copy(this.camera.position);
+    this.ir.target.position.copy(this.camera.position).add(camFwd);
+    this.ir.target.updateMatrixWorld();
+
+    // ---- Ears follow the head (HRTF positional audio) ----
+    const camUp = new THREE.Vector3(0, 1, 0).applyQuaternion(this.camera.quaternion);
+    audio.setListener(this.camera.position, camFwd, camUp);
     // Tiny flicker on a cheap flashlight; worse when panicked.
     const flick = Math.random() < 0.01 + this.panic * 0.03 ? 0.6 : 1;
     this.spot.visible = on;
-    this.spot.intensity = 90 * flick;
+    this.spot.intensity = 70 * flick;
     this.spot.position.copy(origin);
     this.spot.target.position.copy(origin).addScaledVector(dir, 5);
     this.spot.target.updateMatrixWorld();
@@ -789,8 +951,18 @@ export class Thief {
         `${t.getFullYear()}-${pad(t.getMonth() + 1)}-${pad(t.getDate())}  ${pad(t.getHours())}:${pad(t.getMinutes())}:${pad(t.getSeconds())}`;
     }
 
+    // ---- HUD: vision mode + NV battery ----
+    this.staticFx = Math.max(0, this.staticFx - dt * 4);
+    const lowBatt = this.mode === 0 && this.nvBattery < 0.15;
+    if (lowBatt && Math.random() < dt * 3) this.staticFx = Math.max(this.staticFx, 0.35); // dying tube
+    this._hudBatt(lowBatt);
+
     this.fx.render(dt, {
       time: this.time,
+      mode: this.mode,
+      static: this.staticFx,
+      motion: this.turnSpeed + (this.sprinting && this.moving ? 0.15 : 0),
+      motionBlur: settings.motionBlur && this.quality.blur,
       panic: this.panic,
       pulse: this.pulse,
       blur: clamp(this.gasTime / 2, 0, 1),

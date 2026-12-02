@@ -30,7 +30,7 @@ To test online play on one machine, open two windows (not two tabs of one window
 
 ## Controls
 
-**Thief:** `WASD` move · mouse look · `Shift` sprint · `Ctrl` toggle crouch (or hold `C`) · `F` flashlight · `E` pick up/drop loot · `Esc` release the mouse · `F9` shadows on/off (performance)
+**Thief:** `WASD` move · mouse look · `Shift` sprint · `Ctrl` toggle crouch (or hold `C`) · `F` flashlight · `N` night vision / colour · `E` pick up/drop loot · `O` settings · `Esc` release the mouse (the pause screen has a SETTINGS button) · `F9` shadows on/off
 
 **Doors:** aim at a door, **hold the left mouse button** and move the mouse sideways. Faster than about 60°/s it creaks and the Overseer gets a noise ping. Locked doors rattle.
 
@@ -38,12 +38,34 @@ To test online play on one machine, open two windows (not two tabs of one window
 
 Crouch is a *toggle* on `Ctrl` so you never hold Ctrl while pressing W, which would close the tab. The page also asks before closing during a round.
 
+## Vision modes
+
+Press `N` to switch the bodycam between two modes.
+
+| | **Night vision** | **Colour** |
+|---|---|---|
+| Look | White-phosphor, fish-eye, scanlines, heavy grain | Realistic colour, mild wide-angle lens, sensor noise that grows in the dark |
+| Seeing in the dark | An invisible IR illuminator lights the scene, so you can turn the flashlight off and stay hidden from cameras | Auto-exposure adapts slowly, faster towards bright than towards dark. Without the flashlight, dark rooms stay murky and noisy |
+| Battery | Drains: a full charge lasts 90 s. At 0% it cuts to colour with a burst of static | Recharges in 150 s. You can't switch back to NV below 12% |
+
+Both modes have slight motion blur when you turn quickly (it can be turned off in Settings). The flashlight throws a realistic beam: hotspot, spill, reflector ring and lens smudges. It needs shadows, so it's not shown on LOW quality.
+
+## Audio
+
+- **3D positional (HRTF):** door creaks, locks, rattles, the alarm, the gas vent, light relays, a dropped gold bar and distant metal noises come from where they happen. **Use headphones.**
+- **Per-room reverb:** corridors echo, the vault booms, the server room is dead and the small rooms are tight. The reverb crossfades as you walk between rooms.
+
+## Settings
+
+The SETTINGS button is in the menu, on the Thief's pause screen (or `O`) and in the Overseer's header. It covers mouse sensitivity, invert Y, master volume, field of view, graphics quality (LOW / MEDIUM / HIGH) and motion blur. Settings are saved in the browser.
+
 ## Multiplayer
 
 - **Invite link:** the Overseer's **COPY INVITE LINK** button gives a URL (`?join=CODE`) that pre-fills the code for the Thief.
 - **Drops:** if the link drops, the Thief freezes and rejoins the same room on their own (up to 20 attempts). The Overseer keeps the round running. On rejoin, door locks, lights, loot and the mic bug are restored.
 - **Rematch:** at the end of a round the Overseer clicks **NEW ROUND**, and both players reset in the same room without reloading. A Thief who was offline during the reset catches up when they rejoin.
 - **One Thief per room:** a second player who tries to join is turned away, and the first one stays connected.
+- **Smooth movement:** the Overseer shows the Thief about 100 ms in the past, blending between the 15 Hz position updates, so the map marker and camera feeds move smoothly instead of stepping. Doors glide too.
 - **Heartbeat:** both sides ping every 2 s. After 10 s of silence the game shows "connection lost".
 
 ### Your own signalling server or TURN (optional)
@@ -91,10 +113,12 @@ js/main.js      menu / role selection
 js/net.js       PeerJS + BroadcastChannel transport, mic call, heartbeat
 js/state.js     message types, tuning constants, helpers
 js/world.js     layout data + 3D world builder + collision
-js/thief.js     first-person controller, flashlight, doors, loot, panic
+js/thief.js     first-person controller, vision modes, battery, flashlight, doors, loot, panic
+js/hands.js     visible first-person hands (flashlight / documents / gold bar)
+js/settings.js  settings menu + saved preferences
 js/overseer.js  blueprint terminal, camera feeds, controls, win rules
-js/postfx.js    bodycam shader (fish-eye, CA, night vision, grain, vignette)
-js/audio.js     synthesized audio + mic intercept chain
+js/postfx.js    bodycam shaders: night vision + colour, auto-exposure, motion blur
+js/audio.js     synthesized audio, HRTF 3D sound, room reverb, mic intercept
 ```
 
 ## Network messages

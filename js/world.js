@@ -26,13 +26,13 @@ export const layout = {
   // Rooms are rectangles [x0,z0] -> [x1,z1]. Used for labels, lighting rules,
   // "which room is the thief in" and the trapped-in-a-room rule.
   rooms: [
-    { id: 'entry',  name: 'ENTRY / EXTRACTION', x0: 0,  z0: 0, x1: 8,  z1: 8 },
-    { id: 'corrA',  name: 'CORRIDOR A',         x0: 8,  z0: 2, x1: 24, z1: 6, corridor: true },
-    { id: 'sec',    name: 'SECURITY OFFICE',    x0: 8,  z0: 6, x1: 16, z1: 14 },
-    { id: 'server', name: 'SERVER ROOM',        x0: 16, z0: 6, x1: 24, z1: 14 },
-    { id: 'corrB',  name: 'CORRIDOR B',         x0: 24, z0: 2, x1: 40, z1: 6, corridor: true },
-    { id: 'vent',   name: 'VENT ROOM',          x0: 24, z0: 6, x1: 32, z1: 14 },
-    { id: 'vault',  name: 'VAULT',              x0: 32, z0: 6, x1: 40, z1: 14 },
+    { id: 'entry',  name: 'ENTRY / EXTRACTION', x0: 0,  z0: 0, x1: 8,  z1: 8 , reverb: 'small' },
+    { id: 'corrA',  name: 'CORRIDOR A',         x0: 8,  z0: 2, x1: 24, z1: 6, corridor: true , reverb: 'corridor' },
+    { id: 'sec',    name: 'SECURITY OFFICE',    x0: 8,  z0: 6, x1: 16, z1: 14 , reverb: 'small' },
+    { id: 'server', name: 'SERVER ROOM',        x0: 16, z0: 6, x1: 24, z1: 14 , reverb: 'dead' },
+    { id: 'corrB',  name: 'CORRIDOR B',         x0: 24, z0: 2, x1: 40, z1: 6, corridor: true , reverb: 'corridor' },
+    { id: 'vent',   name: 'VENT ROOM',          x0: 24, z0: 6, x1: 32, z1: 14 , reverb: 'small' },
+    { id: 'vault',  name: 'VAULT',              x0: 32, z0: 6, x1: 40, z1: 14 , reverb: 'large' },
   ],
 
   // Wall centre-lines. 'x' walls run along X at a fixed z; 'z' walls run along

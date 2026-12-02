@@ -10,6 +10,12 @@ import { Net } from './net.js';
 import { toast, requestLock } from './state.js';
 import { Thief } from './thief.js';
 import { Overseer } from './overseer.js';
+import { settings, onSettings, initSettingsUI, openSettings } from './settings.js';
+
+initSettingsUI();
+onSettings(s => audio.setVolume(s.volume));
+/** Start audio (needs a click) at the saved volume. */
+function initAudio() { audio.init(); audio.setVolume(settings.volume); }
 
 const $ = id => document.getElementById(id);
 let game = null;          // the running Thief or Overseer
@@ -47,7 +53,7 @@ function deliver(msg) {
 // OVERSEER (host)
 // =============================================================================
 async function startOverseer({ local = false } = {}) {
-  audio.init();                 // user gesture: unlock audio
+  initAudio();                  // user gesture: unlock audio
   role = 'overseer';
   $('menu').classList.add('hidden');
   const status = $('ov-status');
@@ -108,7 +114,7 @@ async function startOverseer({ local = false } = {}) {
 async function startThief({ local = false } = {}) {
   const code = local ? 'LOCAL' : $('code').value.trim().toUpperCase();
   if (!local && !/^[A-Z0-9]{5}$/.test(code)) { toast('Enter the 5-character room code from the Overseer.'); return; }
-  audio.init();                 // user gesture: unlock audio
+  initAudio();                  // user gesture: unlock audio
   role = 'thief';
   $('menu').classList.add('hidden');
 
@@ -207,7 +213,7 @@ $('btn-join').onclick = () => startThief();
 $('btn-local-host').onclick = () => startOverseer({ local: true });
 $('btn-local-join').onclick = () => startThief({ local: true });
 $('btn-solo').onclick = () => {
-  audio.init();
+  initAudio();
   role = 'solo';
   $('menu').classList.add('hidden');
   beginThief(null);
@@ -217,6 +223,8 @@ $('btn-solo').onclick = () => {
 };
 $('code').addEventListener('keydown', e => { if (e.key === 'Enter') startThief(); });
 $('btn-help').onclick = () => $('help').classList.remove('hidden');
+$('btn-settings').onclick = () => openSettings();
+$('btn-ov-settings').onclick = () => openSettings();
 $('btn-help-close').onclick = () => $('help').classList.add('hidden');
 
 // Invite links: ?join=CODE pre-fills the code.

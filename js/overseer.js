@@ -11,7 +11,7 @@
 import * as THREE from 'three';
 import { buildWorld, layout, roomAt, roomById, doorById, wallSegments, segmentBlocked, doorHinge, doorDir, DOOR_W } from './world.js';
 import { audio } from './audio.js';
-import { MSG, CFG, clamp, toast, showEndScreen } from './state.js';
+import { MSG, CFG, clamp, lerp, damp, toast, showEndScreen } from './state.js';
 
 const FEED_W = 160, FEED_H = 120;
 const COL = {
@@ -61,6 +61,9 @@ export class Overseer {
     this.lockdownUsed = false; this.lockdownTime = 0; this.lockdownDoors = [];
     this.gasTime = 0; this.gasInRoom = 0; this.trappedTime = 0;
     this.thief = null;          // latest pos message (hidden from the map!)
+    this.snaps = [];            // recent positions for smooth interpolation
+    this.view = null;           // interpolated Thief pose (what we draw)
+    this.doorTarget = {};       // latest door angles from the Thief (smoothed into doorAngle)
     this.seenBy = [];           // camera ids currently seeing the Thief
     this.lastSeen = null;       // { x, z, t }
     this.pings = [];            // { x, z, t, label, color }
@@ -331,13 +334,14 @@ export class Overseer {
         break;
       case MSG.POS:
         this.thief = m;
+        this.snaps.push({ t: performance.now(), x: m.x, y: m.y, z: m.z, yaw: m.yaw });
+        if (this.snaps.length > 30) this.snaps.shift();
         if (!this.connected) this.connected = true;
         break;
       case MSG.DOOR: {
         const a = clamp(+m.angle || 0, 0, CFG.DOOR_MAX_ANGLE); // clamp on receive too
         if (!doorById[m.id]) break;
-        this.doorAngle[m.id] = a;
-        this.world.setDoorAngle(m.id, a);
+        this.doorTarget[m.id] = a;   // smoothed toward in _update
         const wasOpen = this.doorOpenState[m.id];
         if (!wasOpen && a > 8) { this.doorOpenState[m.id] = true; this.log(`Door ${m.id} opened`); }
         else if (wasOpen && a < 2) { this.doorOpenState[m.id] = false; this.log(`Door ${m.id} closed`); }
@@ -427,19 +431,29 @@ export class Overseer {
       }
     }
 
-    // Thief stand-in for the camera feeds + who can see them
+    // Doors glide to the angles the Thief reports (10 Hz -> smooth)
+    for (const id in this.doorTarget) {
+      const cur = this.doorAngle[id], tgt = this.doorTarget[id];
+      if (Math.abs(cur - tgt) < 0.05) continue;
+      this.doorAngle[id] = cur + (tgt - cur) * damp(14, dt);
+      this.world.setDoorAngle(id, this.doorAngle[id]);
+    }
+
+    // Thief stand-in for the camera feeds + who can see them.
+    // T = latest network data (rules), V = smoothly interpolated pose (visuals).
     const T = this.thief;
+    const V = this.view = T ? this._interpolate(T) : null;
     this.seenBy = [];
     if (T) {
       this.proxy.body.visible = true;
-      this.proxy.body.position.set(T.x, 0, T.z);
-      this.proxy.body.rotation.y = T.yaw;
-      this.proxy.body.scale.y = T.y < 1.3 ? 0.65 : 1;
+      this.proxy.body.position.set(V.x, 0, V.z);
+      this.proxy.body.rotation.y = V.yaw;
+      this.proxy.body.scale.y = lerp(this.proxy.body.scale.y, T.y < 1.3 ? 0.65 : 1, damp(8, dt));
       this.proxy.spot.visible = !!T.fl;
-      for (const c of layout.cameras) if (this.camOn[c.id] && this._camSees(c, T)) this.seenBy.push(c.id);
+      for (const c of layout.cameras) if (this.camOn[c.id] && this._camSees(c, V)) this.seenBy.push(c.id);
       if (this.seenBy.length) {
         if (!this.lastSeen || this.time - this.lastSeen.t > 4) this.log(`VISUAL: Intruder on ${this.seenBy.join(', ')}`, 'warn');
-        this.lastSeen = { x: T.x, z: T.z, t: this.time };
+        this.lastSeen = { x: V.x, z: V.z, t: this.time };
       }
       // Audio intercept loudness follows panic/sprinting
       audio.setInterceptLevel(T.panic || 0, !!T.sprinting);
@@ -480,6 +494,31 @@ export class Overseer {
     const t = this.time;
     document.getElementById('ov-clock').textContent =
       `T+${String(Math.floor(t / 60)).padStart(2, '0')}:${String(Math.floor(t % 60)).padStart(2, '0')}`;
+  }
+
+  /**
+   * Snapshot interpolation: show the Thief ~100 ms in the past, blending
+   * between the two network updates around that moment. Hides jitter from
+   * the 15 Hz updates and uneven network timing. Extrapolates briefly if
+   * packets are late, then holds still.
+   */
+  _interpolate(T) {
+    const s = this.snaps;
+    const out = { ...T };
+    if (s.length < 2) return out;
+    const rt = performance.now() - 100;
+    let i = s.length - 1;
+    while (i > 0 && s[i - 1].t > rt) i--;
+    const a = s[Math.max(0, i - 1)], b = s[i];
+    let k = (rt - a.t) / Math.max(1, b.t - a.t);
+    k = Math.max(0, Math.min(1.5, k));            // up to 50% extrapolation
+    out.x = a.x + (b.x - a.x) * k;
+    out.z = a.z + (b.z - a.z) * k;
+    out.y = a.y + (b.y - a.y) * Math.min(1, k);
+    let dy = b.yaw - a.yaw;
+    dy = Math.atan2(Math.sin(dy), Math.cos(dy));  // shortest way round
+    out.yaw = a.yaw + dy * Math.min(1, k);
+    return out;
   }
 
   _caught(reason) {
@@ -686,7 +725,7 @@ export class Overseer {
     }
 
     // Thief: ONLY when a camera sees them, plus a fading "last seen" ghost.
-    const T = this.thief;
+    const T = this.view;
     if (T && this.seenBy.length) {
       const pulse = 0.6 + 0.4 * Math.sin(this.time * 10);
       g.fillStyle = COL.thief; g.globalAlpha = pulse;
