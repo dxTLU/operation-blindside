@@ -16,9 +16,12 @@ export class Lockpick {
     this.active = false;
   }
 
-  start(doorName) {
+  /** opts: { pins (default CFG.PICK_PINS), bonus (extra sweet-spot width) } — the FAST LOCKPICK item. */
+  start(doorName, opts = {}) {
     this.active = true;
     this.pins = 0;
+    this.maxPins = opts.pins || CFG.PICK_PINS;
+    this.bonus = opts.bonus || 0;
     this.t = 0;
     this.speed = 0.9;              // sweeps per second
     this.cool = 0;                 // brief lockout after a miss
@@ -34,7 +37,7 @@ export class Lockpick {
   }
 
   _newZone() {
-    this.zoneW = 0.2 - this.pins * 0.03;               // harder each pin
+    this.zoneW = 0.2 + this.bonus - this.pins * 0.03;  // harder each pin
     this.zone = 0.1 + Math.random() * (0.8 - this.zoneW);
     const z = $('lp-zone');
     z.style.left = (this.zone * 100) + '%';
@@ -42,7 +45,7 @@ export class Lockpick {
   }
 
   _drawPins() {
-    $('lp-pins').innerHTML = Array.from({ length: CFG.PICK_PINS }, (_, i) =>
+    $('lp-pins').innerHTML = Array.from({ length: this.maxPins }, (_, i) =>
       `<span class="${i < this.pins ? 'set' : ''}"></span>`).join('');
   }
 
@@ -65,7 +68,7 @@ export class Lockpick {
       this.pins++;
       this.hooks.onSet?.();
       this._drawPins();
-      if (this.pins >= CFG.PICK_PINS) { this.stop(); this.hooks.onDone?.(); return; }
+      if (this.pins >= this.maxPins) { this.stop(); this.hooks.onDone?.(); return; }
       this.speed += 0.25;
       this._newZone();
     } else {

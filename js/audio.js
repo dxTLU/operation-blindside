@@ -578,6 +578,83 @@ class AudioEngine {
     this.click(0.2, 1500);
   }
 
+  /** Glass crunching underfoot (positional). soft = crouched / soft shoes. */
+  crunch(pos, soft = false) {
+    if (!this.ready) return;
+    const t = this.now, bus = this.out(pos, 0.5, { ref: 1.5, rolloff: 1.1 });
+    for (let i = 0; i < (soft ? 3 : 7); i++) {
+      const tt = t + Math.random() * 0.09;
+      const n = this.noise(); const bp = this.ctx.createBiquadFilter();
+      bp.type = 'bandpass'; bp.frequency.value = 2500 + Math.random() * 5000; bp.Q.value = 6;
+      const g = this.ctx.createGain(); this.env(g, soft ? 0.08 : 0.25, 0.001, 0.03 + Math.random() * 0.04, tt);
+      n.connect(bp).connect(g).connect(bus); n.start(tt, Math.random(), 0.1);
+    }
+  }
+
+  /** A loose floor panel clanking (positional, loud, metallic). */
+  clank(pos) {
+    if (!this.ready) return;
+    const t = this.now, bus = this.out(pos, 0.9, { ref: 2.5, rolloff: 0.9 });
+    const base = 160 + Math.random() * 60;
+    [1, 2.3, 3.9, 6.1].forEach((m, i) => {
+      const o = this.ctx.createOscillator(); o.type = i ? 'sine' : 'triangle'; o.frequency.value = base * m;
+      const g = this.ctx.createGain(); this.env(g, 0.22 / (i + 1), 0.001, 0.5 - i * 0.08, t);
+      o.connect(g).connect(bus); g.connect(this.echoIn); o.start(t); o.stop(t + 0.6);
+    });
+    this.thud(0.5, 90, pos);
+  }
+
+  /** Scout drone motor whine: call every frame with its position (null = off). */
+  droneUpdate(pos, speed = 0) {
+    if (!this.ready) return;
+    if (!this.drone) {
+      const o = this.ctx.createOscillator(); o.type = 'sawtooth'; o.frequency.value = 140;
+      const o2 = this.ctx.createOscillator(); o2.type = 'square'; o2.frequency.value = 283;
+      const bp = this.ctx.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = 1400; bp.Q.value = 1.2;
+      const g = this.ctx.createGain(); g.gain.value = 0;
+      const pn = this.panner({ x: 0, y: 0.2, z: 0 }, { ref: 1, rolloff: 1.3 });
+      o.connect(bp); o2.connect(bp); bp.connect(g).connect(pn).connect(this.master);
+      o.start(); o2.start();
+      this.drone = { o, o2, g, pn };
+    }
+    const D = this.drone, t = this.now;
+    if (!pos) { D.g.gain.setTargetAtTime(0, t, 0.05); return; }
+    this.placePanner(D.pn, pos);
+    D.o.frequency.setTargetAtTime(140 + speed * 60, t, 0.08);
+    D.o2.frequency.setTargetAtTime(283 + speed * 130, t, 0.08);
+    D.g.gain.setTargetAtTime(0.025 + speed * 0.035, t, 0.08);
+  }
+
+  /** Guard's radio: squelch + garbled voice burst (positional). */
+  radio(pos) {
+    if (!this.ready) return;
+    const t = this.now, bus = this.out(pos, 0.3, { ref: 2, rolloff: 1 });
+    const n = this.noise(); const hp = this.ctx.createBiquadFilter(); hp.type = 'bandpass'; hp.frequency.value = 2200; hp.Q.value = 0.8;
+    const g = this.ctx.createGain(); this.env(g, 0.12, 0.005, 0.15, t);
+    n.connect(hp).connect(g).connect(bus); n.start(t, Math.random(), 0.2);
+    for (let i = 0; i < 8; i++) {
+      const tt = t + 0.2 + i * 0.11;
+      const o = this.ctx.createOscillator(); o.type = 'square'; o.frequency.value = 180 + Math.random() * 160;
+      const bp = this.ctx.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = 1100; bp.Q.value = 2;
+      const og = this.ctx.createGain(); this.env(og, 0.05, 0.01, 0.08, tt);
+      o.connect(bp).connect(og).connect(bus); o.start(tt); o.stop(tt + 0.12);
+    }
+    const n2 = this.noise(); const g2 = this.ctx.createGain(); this.env(g2, 0.1, 0.002, 0.1, t + 1.15);
+    n2.connect(hp); hp.connect(g2).connect(bus); n2.start(t + 1.15, Math.random(), 0.15);
+  }
+
+  /** The whole building powering down (or back up). */
+  powerDown(on = false) {
+    if (!this.ready) return;
+    const t = this.now;
+    const o = this.ctx.createOscillator(); o.type = 'sawtooth';
+    o.frequency.setValueAtTime(on ? 40 : 120, t); o.frequency.exponentialRampToValueAtTime(on ? 120 : 30, t + 1.2);
+    const lp = this.ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 500;
+    const g = this.ctx.createGain(); this.env(g, 0.18, 0.02, 1.2, t);
+    o.connect(lp).connect(g).connect(this.out(null, 0.8)); o.start(t); o.stop(t + 1.3);
+    this.thud(0.7, 45);
+  }
+
   /** UI blip for the Overseer terminal. */
   blip(freq = 880, vol = 0.06, dur = 0.08) {
     if (!this.ready) return;

@@ -2,24 +2,32 @@
 // guard.js — the security guard: the Overseer's avatar in the building.
 //
 //   NavGrid      0.5 m walkability grid built from the static colliders, with
-//                A* pathfinding (8-way, no corner cutting) + path smoothing.
+//                A* pathfinding (8-way, no corner cutting, binary heap) +
+//                path smoothing. Crawl spaces (the roof duct) are off-limits.
 //   GuardBrain   HOST ONLY. States:
-//                  patrol      wander between rooms, pause and look around
+//                  patrol      wander between rooms (or around the HELD room)
 //                  dispatched  the Overseer sent it to a room: hurry there,
 //                              then search the room
+//                  sweep       scripted sweep of a room: walk it, check every
+//                              locker / desk — a hidden thief is found
 //                  investigate heard a noise: walk to it, look around
 //                  chase       saw the Thief: run; touching them = caught
 //                Sight: a 70° cone; how far it sees depends on light (room
 //                lights, the Thief's flashlight, the guard's own torch),
-//                crouching and distance. Builds "suspicion" before chasing.
+//                crouching and distance. Shelves, racks and partitions block
+//                it; desks and crates hide a crouched thief.
+//                Builds "suspicion" before chasing.
 //   buildGuardModel()  the 3D body + torch, used by both clients.
 // =============================================================================
 import * as THREE from 'three';
-import { layout, roomAt, roomById, segmentBlocked, doorById } from './world.js';
+import { layout, roomAt, roomById, losBlocked, segmentBlocked, doorById, crawlAt } from './world.js';
 
 const CELL = 0.5;
 const GUARD_R = 0.38;            // clearance kept from walls when pathing
-export const GUARD_SPEED = { patrol: 1.3, dispatched: 2.4, investigate: 1.9, search: 1.2, chase: 3.5 };
+export const GUARD_SPEED = { patrol: 1.3, dispatched: 2.4, sweep: 1.5, investigate: 1.9, search: 1.2, chase: 3.5, hunt: 3.0, leaving: 2.0 };
+/** Rooms a guard patrols / sweeps. */
+export const PATROL_ROOMS = layout.rooms.filter(r => r.id !== 'entry' && !r.crawl).map(r => r.id);
+export const SWEEP_ROOMS = layout.rooms.filter(r => !r.corridor && !r.crawl && r.id !== 'entry').map(r => r.id);
 
 // -----------------------------------------------------------------------------
 // Navigation grid
@@ -31,10 +39,10 @@ export class NavGrid {
     this.w = Math.ceil((b.x1 - b.x0) / CELL);
     this.h = Math.ceil((b.z1 - b.z0) / CELL);
     this.walk = new Uint8Array(this.w * this.h);
-    const statics = colliders.filter(c => !c.doorId);
+    const statics = colliders.filter(c => !c.doorId && !c.goldGate);
     for (let j = 0; j < this.h; j++) for (let i = 0; i < this.w; i++) {
       const x = this.x0 + (i + 0.5) * CELL, z = this.z0 + (j + 0.5) * CELL;
-      let ok = !!roomAt(x, z);
+      let ok = !!roomAt(x, z) && !crawlAt(x, z, 0.6);
       if (ok) for (const c of statics) {
         // inflated box test (all statics are axis-aligned)
         if (Math.abs(x - c.cx) < c.hx + GUARD_R && Math.abs(z - c.cz) < c.hz + GUARD_R) { ok = false; break; }
@@ -71,13 +79,36 @@ export class NavGrid {
     const [si, sj] = this.nearest(ax, az), [ti, tj] = this.nearest(bx, bz);
     const W = this.w, N = W * this.h, start = sj * W + si, goal = tj * W + ti;
     const g = new Float32Array(N).fill(Infinity), came = new Int32Array(N).fill(-1), closed = new Uint8Array(N);
-    const open = [start]; g[start] = 0;
+    const f = new Float32Array(N);
     const hfn = k => Math.hypot((k % W) - ti, Math.floor(k / W) - tj);
-    const f = new Float32Array(N).fill(Infinity); f[start] = hfn(start);
-    while (open.length) {
-      let bi = 0;
-      for (let k = 1; k < open.length; k++) if (f[open[k]] < f[open[bi]]) bi = k;
-      const cur = open.splice(bi, 1)[0];
+    // Binary min-heap of cell indices keyed by f (lazy: stale entries skipped)
+    const heap = [];
+    const push = k => {
+      heap.push(k);
+      let i = heap.length - 1;
+      while (i > 0) { const p = (i - 1) >> 1; if (f[heap[p]] <= f[k]) break; heap[i] = heap[p]; i = p; }
+      heap[i] = k;
+    };
+    const pop = () => {
+      const top = heap[0], last = heap.pop();
+      if (heap.length) {
+        let i = 0;
+        for (;;) {
+          const l = i * 2 + 1, r = l + 1;
+          let m = i, mv = f[last];
+          if (l < heap.length && f[heap[l]] < mv) { m = l; mv = f[heap[l]]; }
+          if (r < heap.length && f[heap[r]] < mv) m = r;
+          if (m === i) break;
+          heap[i] = heap[m]; i = m;
+        }
+        heap[i] = last;
+      }
+      return top;
+    };
+    g[start] = 0; f[start] = hfn(start); push(start);
+    while (heap.length) {
+      const cur = pop();
+      if (closed[cur]) continue;
       if (cur === goal) break;
       closed[cur] = 1;
       const ci = cur % W, cj = Math.floor(cur / W);
@@ -89,10 +120,7 @@ export class NavGrid {
         const nk = nj * W + ni;
         if (closed[nk]) continue;
         const ng = g[cur] + (di && dj ? 1.4142 : 1);
-        if (ng < g[nk]) {
-          g[nk] = ng; came[nk] = cur; f[nk] = ng + hfn(nk);
-          if (!open.includes(nk)) open.push(nk);
-        }
+        if (ng < g[nk]) { g[nk] = ng; came[nk] = cur; f[nk] = ng + hfn(nk); push(nk); }
       }
     }
     if (came[goal] === -1 && goal !== start) return [];
@@ -131,16 +159,21 @@ export class NavGrid {
 export class GuardBrain {
   /**
    * @param nav   NavGrid
-   * @param hooks { onDoor(id), onSpotted(), onCaught(), log(text) }
+   * @param hooks { onDoor(id), onSpotted(), onCaught(), onCheckHide(hideId) -> bool, onGone(), log(text) }
+   * @param opts  { id, start: roomId, name }
    */
-  constructor(nav, hooks) {
+  constructor(nav, hooks, opts = {}) {
     this.nav = nav;
     this.hooks = hooks;
+    this.id = opts.id || 0;
+    this.name = opts.name || 'GUARD';
+    this.startRoom = opts.start || 'sec';
+    this.holdRoom = null;          // prep choice: null = roam
     this.reset();
   }
 
-  reset() {
-    const p = this.nav.randomIn('sec');
+  reset(startRoom = this.startRoom) {
+    const p = this.nav.randomIn(startRoom);
     this.x = p.x; this.z = p.z; this.yaw = 0;
     this.state = 'patrol';
     this.path = [];
@@ -152,17 +185,21 @@ export class GuardBrain {
     this.lostFor = 0;
     this.searchLeft = 0;
     this.searchRoom = null;
+    this.sweepPts = [];          // remaining sweep waypoints [{x,z,hide?,face?}]
     this.repath = 0;
     this.moving = false;
     this.walkPhase = 0;
     this.time = 0;
     this.openedDoors = {};
+    this.active = true;
   }
 
   goTo(x, z) {
     this.path = this.nav.path(this.x, this.z, x, z);
     this.wait = 0;
   }
+
+  get room() { return roomAt(this.x, this.z)?.id; }
 
   dispatch(roomId) {
     this.state = 'dispatched';
@@ -171,16 +208,67 @@ export class GuardBrain {
     this.goTo(p.x, p.z);
   }
 
+  /** Silent alarm: run to (x,z), then search there. */
+  hunt(x, z) {
+    this.state = 'hunt';
+    this.searchRoom = roomAt(x, z)?.id || null;
+    this.goTo(x, z);
+  }
+
+  /** Walk off the floor (the backup guard's time is up). */
+  leave() {
+    this.state = 'leaving';
+    this.goTo(4, 4);
+  }
+
+  /**
+   * Scripted sweep: walk to the room, then visit every hiding spot in it
+   * (checking each one) plus a few points to cover the floor.
+   */
+  sweep(roomId) {
+    const r = roomById[roomId];
+    const pts = [];
+    for (const h of layout.hides) {
+      if (h.x < r.x0 || h.x > r.x1 || h.z < r.z0 || h.z > r.z1) continue;
+      const d = h.type === 'desk' ? 1.1 : 0.85;
+      pts.push({ x: h.x + Math.cos(h.face) * d, z: h.z + Math.sin(h.face) * d, hide: h.id, face: h.face + Math.PI });
+    }
+    for (let i = 0; i < 3; i++) pts.push(this.nav.randomIn(roomId));
+    // Visit in a sensible order: nearest-next from the room's entrance side
+    const ordered = [];
+    let cx = this.x, cz = this.z;
+    while (pts.length) {
+      let bi = 0, bd = Infinity;
+      pts.forEach((p, i) => { const d = Math.hypot(p.x - cx, p.z - cz); if (d < bd) { bd = d; bi = i; } });
+      const p = pts.splice(bi, 1)[0]; ordered.push(p); cx = p.x; cz = p.z;
+    }
+    this.state = 'sweep';
+    this.searchRoom = roomId;
+    this.sweepPts = ordered;
+    this.sweepHold = 0;
+    const first = this.sweepPts[0];
+    this.goTo(first.x, first.z);
+  }
+
   /** A noise at (x,z) heard within `radius` metres (walls muffle it). */
   hear(x, z, radius) {
-    if (this.state === 'chase') return;
+    if (!this.active || this.state === 'chase' || this.state === 'leaving') return;
     let d = Math.hypot(x - this.x, z - this.z);
     if (segmentBlocked(this.x, this.z, x, z)) d *= 1.6;   // through walls = quieter
     if (d > radius) return;
-    if (this.state !== 'investigate') this.hooks.log?.('GUARD: heard something — investigating');
+    if (this.state !== 'investigate') this.hooks.log?.(`${this.name}: heard something — investigating`);
     this.state = 'investigate';
     this.searchLeft = 5;
     this.goTo(x, z);
+  }
+
+  /** Could this guard see point (x,z) right now (cone + range + sight line)? */
+  seesPoint(x, z, range, doorAngles) {
+    const dx = x - this.x, dz = z - this.z, d = Math.hypot(dx, dz);
+    if (d > range) return false;
+    let diff = Math.atan2(dz, dx) - this.yaw;
+    diff = Math.atan2(Math.sin(diff), Math.cos(diff));
+    return Math.abs(diff) < 0.61 && !losBlocked(this.x, this.z, x, z, doorAngles, true);
   }
 
   /**
@@ -189,22 +277,24 @@ export class GuardBrain {
    */
   update(dt, T, ctx) {
     this.time += dt;
+    if (!this.active) { this.moving = false; return; }
     // ---------- Vision ----------
     this.sees = false;
-    if (T && !T.hidden) {
+    if (T && !T.hidden && this.state !== 'leaving') {
       const dx = T.x - this.x, dz = T.z - this.z, d = Math.hypot(dx, dz);
       let diff = Math.atan2(dz, dx) - this.yaw;
       diff = Math.atan2(Math.sin(diff), Math.cos(diff));
       const inCone = Math.abs(diff) < 0.61;               // 70° cone
       const inTorch = Math.abs(diff) < 0.3 && d < 14;     // lit by the guard's own torch
+      const crouched = T.y < 1.3;
       const room = roomAt(T.x, T.z);
       let range = 6;                                      // darkness
       if (room && ctx.litRoom(room.id)) range = 14;
       if (T.fl) range = 18;                               // a flashlight is a beacon
       if (inTorch) range = Math.max(range, 14);
-      if (T.y < 1.3 && !T.fl) range *= 0.65;              // crouched
+      if (crouched && !T.fl) range *= 0.65;               // crouched
       if (d < 1.6) range = 99;                            // touching distance: always noticed
-      if (inCone && d < range && !segmentBlocked(this.x, this.z, T.x, T.z, ctx.doorAngles)) {
+      if (inCone && d < range && !losBlocked(this.x, this.z, T.x, T.z, ctx.doorAngles, crouched && d > 1.6)) {
         this.sees = true;
         const gain = d < 5 ? 2.5 : 1.0 + (T.moving ? 0.5 : 0);
         this.suspicion = Math.min(1, this.suspicion + gain * dt);
@@ -219,7 +309,7 @@ export class GuardBrain {
 
     if (this.sees && this.suspicion >= 1 && this.state !== 'chase') {
       this.state = 'chase';
-      this.hooks.onSpotted?.();
+      this.hooks.onSpotted?.(this);
     }
 
     // ---------- Behaviour ----------
@@ -229,31 +319,55 @@ export class GuardBrain {
       this.repath -= dt;
       if (this.repath <= 0 && this.lastSeen) { this.repath = 0.4; this.goTo(this.lastSeen.x, this.lastSeen.z); }
       if (T && this.lastSeen && this.sees && Math.hypot(T.x - this.x, T.z - this.z) < 1.05) {
-        this.hooks.onCaught?.();
+        this.hooks.onCaught?.(this);
       }
       if (this.lostFor > 4) {
-        this.hooks.log?.('GUARD: lost visual — searching');
+        this.hooks.log?.(`${this.name}: lost visual — searching`);
         this.state = 'investigate'; this.searchLeft = 6;
       }
+    } else if (this.state === 'sweep' && (this.path.length || this.sweepPts.length)) {
+      // Walking the sweep route; at each hiding spot: stop, open it, look.
+      if (!this.path.length) {
+        const p = this.sweepPts[0];
+        if (this.sweepHold <= 0) {
+          this.sweepHold = p.hide ? 1.4 : 0.9;
+          if (p.face !== undefined) this.yaw = p.face;
+          this.lookBase = this.yaw;
+          if (p.hide && this.hooks.onCheckHide?.(p.hide, this)) return;
+        }
+        this.sweepHold -= dt;
+        if (!p.hide) this.yaw = this.lookBase + Math.sin(this.time * 1.6) * 0.8;
+        if (this.sweepHold <= 0) {
+          this.sweepPts.shift();
+          if (this.sweepPts.length) this.goTo(this.sweepPts[0].x, this.sweepPts[0].z);
+          else { this.hooks.log?.(`${this.name}: sweep of ${roomById[this.searchRoom].name} clear`); this.state = 'patrol'; this.wait = 0.5; }
+        }
+        speed = 0;
+      }
+    } else if (this.state === 'leaving' && !this.path.length) {
+      this.active = false;
+      this.hooks.onGone?.(this);
+      return;
     } else if (!this.path.length) {
       // Arrived somewhere (or idle): look around, then pick the next thing.
       if (this.wait <= 0) { this.wait = 1.5 + Math.random() * 2.5; this.lookBase = this.yaw; }
       this.wait -= dt;
       this.yaw = this.lookBase + Math.sin((this.time) * 1.4) * 0.9;
       if (this.wait <= 0.05) {
-        if ((this.state === 'investigate' || this.state === 'dispatched' || this.state === 'search') && this.searchLeft > 0) {
+        const searching = ['investigate', 'dispatched', 'search', 'hunt'].includes(this.state);
+        if (searching && this.searchLeft > 0) {
           // search a few random spots nearby / in the target room
           const room = this.searchRoom && this.state !== 'investigate' ? this.searchRoom : roomAt(this.x, this.z)?.id;
-          if (room) { const p = this.nav.randomIn(room); this.goTo(p.x, p.z); }
+          if (room && !roomById[room].crawl) { const p = this.nav.randomIn(room); this.goTo(p.x, p.z); }
           this.searchLeft -= 2;
-          if (this.state === 'dispatched') this.state = 'search';
-        } else if (this.state === 'dispatched') {
+          if (this.state === 'dispatched' || this.state === 'hunt') this.state = 'search';
+        } else if (this.state === 'dispatched' || this.state === 'hunt') {
           this.state = 'search'; this.searchLeft = 8;
         } else {
           this.state = 'patrol';
-          const rooms = layout.rooms.filter(r => r.id !== 'entry');
-          const r = rooms[(Math.random() * rooms.length) | 0];
-          const p = this.nav.randomIn(r.id);
+          // HOLD: stay in (and keep coming back to) the held room. ROAM: anywhere.
+          const roomId = this.holdRoom || PATROL_ROOMS[(Math.random() * PATROL_ROOMS.length) | 0];
+          const p = this.nav.randomIn(roomId);
           this.goTo(p.x, p.z);
         }
       }
@@ -281,7 +395,7 @@ export class GuardBrain {
       if (Math.hypot(d.x - this.x, d.z - this.z) < 1.4 && (ctx.doorAngles[d.id] || 0) < 60) {
         if (!this.openedDoors[d.id] || this.time - this.openedDoors[d.id] > 2) {
           this.openedDoors[d.id] = this.time;
-          this.hooks.onDoor?.(d.id);
+          this.hooks.onDoor?.(d.id, this);
         }
       }
     }
@@ -289,7 +403,7 @@ export class GuardBrain {
 
   /** Network snapshot for the Thief. */
   snapshot() {
-    return { x: +this.x.toFixed(2), z: +this.z.toFixed(2), yaw: +this.yaw.toFixed(3), st: this.state, m: this.moving ? 1 : 0 };
+    return { gi: this.id, x: +this.x.toFixed(2), z: +this.z.toFixed(2), yaw: +this.yaw.toFixed(3), st: this.state, m: this.moving ? 1 : 0, on: this.active ? 1 : 0 };
   }
 }
 

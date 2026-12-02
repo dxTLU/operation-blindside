@@ -7,8 +7,9 @@
 // The match object lives in sessionStorage so it survives the page reload
 // that happens when the players swap roles.
 // =============================================================================
-import { layout, wallSegments, doorHinge, doorDir, DOOR_W } from './world.js';
+import { layout, wallSegments, barSegments, doorHinge, doorDir, DOOR_W, entranceById } from './world.js';
 import { CFG } from './state.js';
+import { THIEF_ITEMS, OVERSEER_ITEMS, LOADOUT_PICKS, DEFAULT_LOADOUT } from './rules.js';
 
 const KEY = 'blindside.match.v1';
 const $ = id => document.getElementById(id);
@@ -18,11 +19,11 @@ const $ = id => document.getElementById(id);
 // ---------------------------------------------------------------------------
 /** A fresh match. The host starts as player A = Overseer. */
 export function newMatch() {
-  return { round: 1, wins: { A: 0, B: 0 }, roles: { A: 'overseer', B: 'thief' } };
+  return { round: 1, wins: { A: 0, B: 0 }, points: { A: 0, B: 0 }, roles: { A: 'overseer', B: 'thief' } };
 }
 
 export function loadMatch() {
-  try { const m = JSON.parse(sessionStorage.getItem(KEY)); if (m && m.wins) return m; } catch { /* ignore */ }
+  try { const m = JSON.parse(sessionStorage.getItem(KEY)); if (m && m.wins) { m.points ||= { A: 0, B: 0 }; return m; } } catch { /* ignore */ }
   return null;
 }
 export function saveMatch(m) { try { sessionStorage.setItem(KEY, JSON.stringify(m)); } catch { /* ignore */ } }
@@ -38,17 +39,21 @@ export const matchWinner = m => (m.wins.A > CFG.MATCH_ROUNDS / 2 ? 'A' : m.wins.
 const BRIEF = {
   thief: [
     ['YOU ARE THE THIEF', 'Get the loot out through the green EXIT. Security arrives in 6:00 — be gone by then.'],
-    ['FIND THE KEYCARD', 'The loot is in one of three rooms behind a keycard door. The card is hidden somewhere else. Both move every round.'],
+    ['THE RING', 'The building is a loop of corridors: every room has two ways round, and every loot room two doors. If the guard is coming, go the other way.'],
+    ['PREP: 45 SECONDS', 'Pick 2 items and an entrance. Then drive the scout drone under the doors to find the KEYCARD and the LOOT ROOM (red reader). Cameras can spot it — and the Overseer can kill it.'],
     ['PANIC IS YOUR HEALTH', 'Alarms, blackouts, slamming locks, gas and the guard push it up. Maxed for 7 s = you collapse. Darkness, stillness and hiding calm you down.'],
     ['YOUR TOOLS', 'N night vision (battery) · F flashlight (cameras see it) · G throw a bottle to fake a noise · E: loot, keycard, hide in lockers / under the desk, pick locked doors.'],
-    ['THEY CAN HEAR YOU', 'Your mic is bugged. Fast doors creak. The guard follows noise and hunts with a torch. If it touches you, it’s over.'],
+    ['THEY CAN HEAR YOU', 'Your mic is bugged. Fast doors creak, glass crunches, loose panels clank. Guards follow noise and sweep rooms — lockers included. If one touches you, it’s over.'],
+    ['STYLE', 'Bonus points for never being spotted, taking the GOLD (it trips a silent alarm) and getting out with 2:00 left.'],
   ],
   overseer: [
     ['YOU ARE THE OVERSEER', 'Stop the thief. If they’re still inside when security arrives in 6:00, you win.'],
     ['POWER', 'Every action costs power from one shared meter that recharges. Spend it now — or bank it for the kill.'],
     ['FIND THEM', 'You can’t see the thief. Cameras (turn them, set them sweeping), sensors, TRIPWIRES you place, PING radar and the audio bug are your eyes.'],
     ['BREAK THEM', 'Their STRESS is their health bar. Alarms, blackouts, locks behind them and gas push it up. Hold it at max for 7 s and they collapse.'],
-    ['YOUR GUARD', 'Send the guard to a room. It hunts by sight and sound — if it touches the thief, you win. Seal a room for 12 s or gas them to win too.'],
+    ['PREP: 45 SECONDS', 'Place 2 free tripwires, reinforce 1 door (can’t be picked), aim the cameras and set the guard to ROAM or HOLD a room. Their scout drone is out there — click it on the map when a camera sees it.'],
+    ['YOUR GUARD', 'Send the guard to a room. It hunts by sight and sound and sweeps a room every minute — if it touches the thief, you win. Seal a room for 12 s or gas them to win too.'],
+    ['OH NO', 'BLACKOUT kills every light AND your cameras for 8 s, once. Lifting the gold starts a 30 s SILENT ALARM on your screen — then security is a minute out.'],
   ],
 };
 
@@ -107,8 +112,12 @@ export function showRoundEnd(o) {
   const iWon = o.winner === o.myRole;
   el.classList.remove('hidden');
   el.classList.toggle('won', iWon);
-  el.querySelector('h1').textContent = iWon ? 'YOU WIN' : 'YOU LOSE';
+  const sc = o.score;
+  el.querySelector('h1').textContent = (iWon ? 'YOU WIN' : 'YOU LOSE') + (sc ? ` · ${sc.tier}` : '');
   el.querySelector('p').textContent = `${o.winner === 'thief' ? 'THIEF' : 'OVERSEER'} WINS — ${o.reason}`;
+  $('bonuses').innerHTML = sc ? `<div class="bonus-head">${o.winner === 'thief' ? 'THIEF' : 'OVERSEER'} SCORE <b>${sc.total}</b></div>` +
+    `<div class="bonus got"><span>WIN</span><b>+${sc.base}</b></div>` +
+    sc.bonuses.map(b => `<div class="bonus ${b.got ? 'got' : ''}"><span>${b.got ? '✔' : '✗'} ${b.label}</span><b>${b.got ? '+' + b.pts : '—'}</b></div>`).join('') : '';
 
   // Stats table
   const S = o.stats || {};
@@ -131,6 +140,7 @@ export function showRoundEnd(o) {
     $('match-score').innerHTML =
       `ROUND ${m.round} · BEST OF ${CFG.MATCH_ROUNDS}<br>` +
       `<b>PLAYER A${me === 'A' ? ' (YOU)' : ''}</b> ${m.wins.A} — ${m.wins.B} <b>PLAYER B${me === 'B' ? ' (YOU)' : ''}</b>` +
+      `<br><span class="dim">POINTS ${m.points?.A || 0} — ${m.points?.B || 0}</span>` +
       (champ ? `<div class="champ">${champ === me ? 'YOU WIN THE MATCH' : 'MATCH LOST'}</div>` : '');
   } else $('match-score').textContent = '';
 
@@ -153,7 +163,7 @@ export function showRoundEnd(o) {
   }
   $('btn-menu').onclick = () => o.onMenu?.();
 
-  startReplay($('replay'), o.path || [], o.events || []);
+  startReplay($('replay'), o.path || [], o.events || [], o.entrances || ['main']);
 }
 
 /** Update ready / swap indicators (both clients). */
@@ -172,7 +182,7 @@ export function hideRoundEnd() {
 }
 
 /** Blueprint + Thief path animation. path: [[x,z,t,flags]], events: [{t,type,x,z}] */
-function startReplay(canvas, path, events) {
+function startReplay(canvas, path, events, entrances) {
   cancelAnimationFrame(replayRaf);
   const g = canvas.getContext('2d');
   const W = canvas.width, H = canvas.height;
@@ -183,7 +193,7 @@ function startReplay(canvas, path, events) {
   const total = path.length ? path[path.length - 1][2] : 1;
   const DUR = 9;   // seconds to play the whole round
   const t0 = performance.now();
-  const color = { seen: '#ff5a5a', sensor: '#ffb84d', noise: '#ffb84d', loot: '#ffd34d', key: '#3dff7a', hide: '#7dd3ff', pick: '#c08cff', gas: '#b4ff4d', caught: '#ff2a2a', exit: '#3dff7a', guard: '#ff8a3d' };
+  const color = { seen: '#ff5a5a', sensor: '#ffb84d', noise: '#ffb84d', loot: '#ffd34d', key: '#3dff7a', hide: '#7dd3ff', pick: '#c08cff', gas: '#b4ff4d', caught: '#ff2a2a', exit: '#3dff7a', guard: '#ff8a3d', blackout: '#8888ff', sweep: '#ff8a3d', jam: '#c08cff' };
 
   const frame = () => {
     const k = ((performance.now() - t0) / 1000 % (DUR + 2)) / DUR;   // loop with a 2 s hold
@@ -195,6 +205,8 @@ function startReplay(canvas, path, events) {
       g.fillStyle = 'rgba(95,225,255,0.04)'; g.fillRect(X(r.x0), Z(r.z0), (r.x1 - r.x0) * sc, (r.z1 - r.z0) * sc);
       g.fillStyle = 'rgba(140,235,255,0.35)'; g.fillText(r.name, X((r.x0 + r.x1) / 2), Z((r.z0 + r.z1) / 2));
     }
+    g.fillStyle = 'rgba(95,225,255,0.12)';
+    for (const p of layout.props) g.fillRect(X(p.x - p.w / 2), Z(p.z - p.d / 2), p.w * sc, p.d * sc);
     g.strokeStyle = '#5fe1ff'; g.lineWidth = 2;
     for (const w of wallSegments()) { g.beginPath(); g.moveTo(X(w.x0), Z(w.z0)); g.lineTo(X(w.x1), Z(w.z1)); g.stroke(); }
     g.lineWidth = 1.5;
@@ -203,8 +215,11 @@ function startReplay(canvas, path, events) {
       g.strokeStyle = 'rgba(95,225,255,0.5)';
       g.beginPath(); g.moveTo(X(h.x), Z(h.z)); g.lineTo(X(h.x + dir.x * DOOR_W), Z(h.z + dir.z * DOOR_W)); g.stroke();
     }
-    const ex = layout.extraction;
-    g.setLineDash([3, 3]); g.strokeStyle = '#3dff7a'; g.strokeRect(X(ex.x0), Z(ex.z0), (ex.x1 - ex.x0) * sc, (ex.z1 - ex.z0) * sc); g.setLineDash([]);
+    g.setLineDash([2, 3]); g.strokeStyle = 'rgba(160,160,170,0.7)';
+    for (const w of barSegments()) { g.beginPath(); g.moveTo(X(w.x0), Z(w.z0)); g.lineTo(X(w.x1), Z(w.z1)); g.stroke(); }
+    g.setLineDash([3, 3]); g.strokeStyle = '#3dff7a';
+    for (const id of entrances) { const ex = entranceById[id]?.exit; if (ex) g.strokeRect(X(ex.x0), Z(ex.z0), (ex.x1 - ex.x0) * sc, (ex.z1 - ex.z0) * sc); }
+    g.setLineDash([]);
     // trail
     g.lineWidth = 2.5; g.lineCap = 'round';
     let last = null;
@@ -237,3 +252,50 @@ function startReplay(canvas, path, events) {
   };
   frame();
 }
+
+// ---------------------------------------------------------------------------
+// Loadout picker (both roles): choose LOADOUT_PICKS items (+ the Thief's
+// entrance). Returns a controller { setStatus(text), setTimer(s), lock(), hide() }.
+// ---------------------------------------------------------------------------
+export function showLoadout({ role, entrances = null, onConfirm, initial = null }) {
+  const el = $('loadout');
+  const items = role === 'thief' ? THIEF_ITEMS : OVERSEER_ITEMS;
+  let picks = (initial?.items || DEFAULT_LOADOUT[role]).slice();
+  let entrance = initial?.entrance || entrances?.[0] || null;
+  let locked = false;
+  $('lo-title').textContent = role === 'thief' ? 'THIEF LOADOUT' : 'OVERSEER LOADOUT';
+  $('lo-step').textContent = `PICK ${LOADOUT_PICKS}` + (entrances ? ' ITEMS AND YOUR WAY IN' : ' ITEMS');
+  const render = () => {
+    $('lo-entrances').innerHTML = entrances ? '<div class="lo-label">ENTRANCE (open this round)</div>' + entrances.map(id => {
+      const e = entranceById[id];
+      return `<button class="lo-card ${entrance === id ? 'on' : ''}" data-e="${id}"><b>${e.name}</b><span>${e.desc}</span></button>`;
+    }).join('') : '';
+    $('lo-items').innerHTML = items.map(i =>
+      `<button class="lo-card ${picks.includes(i.id) ? 'on' : ''}" data-i="${i.id}"><b>${i.name}${i.key ? ` <em>[${i.key}]</em>` : ''}</b><span>${i.desc}</span></button>`).join('');
+    el.querySelectorAll('[data-e]').forEach(b => b.onclick = () => { if (locked) return; entrance = b.dataset.e; render(); });
+    el.querySelectorAll('[data-i]').forEach(b => b.onclick = () => {
+      if (locked) return;
+      const id = b.dataset.i;
+      if (picks.includes(id)) picks = picks.filter(p => p !== id);
+      else { picks.push(id); if (picks.length > LOADOUT_PICKS) picks.shift(); }
+      render();
+    });
+    const btn = $('lo-ready');
+    btn.disabled = locked || picks.length !== LOADOUT_PICKS;
+    btn.textContent = locked ? 'LOCKED IN' : 'READY';
+    el.classList.toggle('locked', locked);
+  };
+  const confirm = () => { if (locked) return; locked = true; render(); onConfirm?.({ items: picks.slice(), entrance }); };
+  $('lo-ready').onclick = confirm;
+  el.classList.remove('hidden');
+  render();
+  return {
+    setStatus: t => { $('lo-status').textContent = t; },
+    setTimer: s => { $('lo-timer').textContent = s == null ? '' : `${Math.max(0, Math.ceil(s))}s`; },
+    /** Time ran out: lock in whatever is selected. */
+    force: () => { if (picks.length < LOADOUT_PICKS) picks = DEFAULT_LOADOUT[role].slice(); confirm(); },
+    get locked() { return locked; },
+    hide: () => el.classList.add('hidden'),
+  };
+}
+export function hideLoadout() { $('loadout')?.classList.add('hidden'); }

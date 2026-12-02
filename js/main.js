@@ -182,7 +182,7 @@ async function startThief({ local = false, code: forced = null, continuing = fal
       if (local) await waitFor(() => net.connected, 60000);
       hideConnect();
       await briefOnce('thief');
-      showConnect('CONNECTED', 'You are inside the perimeter. Find the keycard, take the loot, get back to the EXIT.', { begin: true });
+      showConnect('CONNECTED', 'Pick your kit and your way in, scout with the drone, then go: keycard → loot → any open exit.', { begin: true });
       $('btn-begin').onclick = () => {
         hideConnect();
         window.addEventListener('beforeunload', guardUnload);
@@ -244,7 +244,7 @@ function beginThief(n) {
   game.onNext = m => { if (m.match) saveMatch(m.match); toast('Swapping roles… you are the OVERSEER next.', 3000); goTo('host', m.code); };
   while (pending.length) game.handleMessage(pending.shift());
   audio.startAmbience();
-  requestLock($('game'));
+  // (the mouse is captured when the round reaches PREP — the loadout screen needs it)
 }
 
 // =============================================================================
@@ -260,7 +260,7 @@ $('btn-solo').onclick = async () => {
   await briefOnce('thief');
   beginThief(null);
   $('btn-newround').onclick = () => game.reset();
-  toast('Solo practice: no Overseer, no guard. Find the keycard, steal the loot, reach the EXIT.');
+  toast('Solo practice: no Overseer, no guard. Pick a kit, scout with the drone, steal the loot, reach an EXIT.');
 };
 $('code').addEventListener('keydown', e => { if (e.key === 'Enter') startThief(); });
 $('btn-help').onclick = () => $('help').classList.remove('hidden');

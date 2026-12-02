@@ -62,8 +62,11 @@
       <h3>THIEF</h3>
       <ul>
         <li><b>WASD</b> move · <b>Mouse</b> look · <b>Shift</b> sprint · <b>Ctrl</b> toggle crouch (or hold <b>C</b>)</li>
-        <li><b>F</b> flashlight · <b>N</b> night vision / colour · <b>G</b> throw a bottle · <b>E</b> interact (loot, keycard, hide, pick a lock) · <b>O</b> settings · <b>Esc</b> release mouse · <b>F9</b> shadows on/off</li>
-        <li>The loot is behind a <b>keycard</b> door in one of three rooms; the card is somewhere else. <b>Panic is your health</b>: maxed for 7 s and you collapse. Hide in lockers / under the desk to calm down. Locked doors can be <b>picked</b> (E). Avoid the <b>guard</b>.</li>
+        <li><b>F</b> flashlight · <b>N</b> night vision / colour · <b>G</b> throw a bottle · <b>Q</b> camera jammer · <b>E</b> interact (loot, keycard, hide, pick a lock) · <b>O</b> settings · <b>Esc</b> release mouse · <b>F9</b> shadows on/off</li>
+        <li><b>Each round:</b> pick <b>2 items</b> (bottles, camera jammer, fast lockpick, spare NV battery, soft shoes) and your <b>entrance</b> — the main door plus one other is open: the <b>loading dock</b> (next to the vault, lit, on camera) or the <b>roof hatch</b> (silent crawl, the gold won't fit). Then <b>45 s of prep</b>: drive the scout drone under doors to mark the keycard and the loot room. <b>ENTER</b> = ready.</li>
+        <li>The building is a <b>ring</b>: every loot room has two ways in. The loot is behind a <b>keycard</b> door in one of three rooms (vault, server room, offices); the card is somewhere else. <b>Panic is your health</b>: maxed for 7 s and you collapse. Hide in lockers / under desks to calm down — but a guard <b>sweeping</b> the room checks them. Locked doors can be <b>picked</b> (E), unless reinforced.</li>
+        <li><b>Noise you can't control:</b> broken glass (glints in night vision — crouch over it) and loose floor panels that clank.</li>
+        <li><b>Style points:</b> never spotted +50 · took the gold +40 · out with 2:00 left +30. The gold trips a silent alarm.</li>
         <li><b>Night vision</b> sees in the dark without your flashlight (an invisible IR lamp), but drains its battery in 90 s. <b>Colour</b> mode is realistic, adapts its exposure slowly, and recharges the battery — but you'll need the flashlight, which cameras can see.</li>
         <li><b>Doors:</b> aim at a door, <b>hold left mouse</b> and move the mouse sideways. Move it <b>slowly</b> — fast doors creak and the Overseer hears them.</li>
         <li>Steal the <b>gold bar</b> (heavy: no flashlight, no sprint) or the <b>documents</b> from the VAULT and bring them back to the green <b>EXIT</b> zone.</li>
@@ -74,7 +77,10 @@
         <li>You can't see the thief. Watch the <b>camera feeds</b>, <b>sensor pings</b> and listen to the <b>AUDIO INTERCEPT</b>.</li>
         <li>Everything costs <b>POWER</b> (recharges): light 5, lock 10, breaker 15, tripwire 15, ping 20, guard 10, alarm 25, gas 40, lockdown 60.</li>
         <li>Click a <b>room</b> to light it, <b>PING</b> it, <b>GAS</b> it (3 s warning, 5 s gas) or <b>SEND THE GUARD</b>. Click a <b>camera</b> to turn it or set it sweeping. Place <b>TRIPWIRES</b> across corridors.</li>
-        <li>You win if the guard catches them, the gas gets them, they're sealed in a room for 12 s, their <b>STRESS</b> stays maxed for 7 s, or security arrives at 6:00.</li>
+        <li><b>Prep (45 s):</b> 2 free tripwires, <b>reinforce</b> one door (can't be picked), aim cameras, set the guard to <b>ROAM</b> or <b>HOLD</b> a room. If a camera sees the Thief's drone, click it to destroy it.</li>
+        <li><b>Loadout (2):</b> +1 tripwire · backup guard for 30 s · movable motion sensor · faster power recharge.</li>
+        <li>The guard <b>sweeps</b> a random room every ~60 s (or one you pick, ⚡20) and opens the hiding spots. <b>BLACKOUT</b> (⚡30, once): all lights die for 8 s — your cameras too. Lifting the gold starts a 30 s <b>SILENT ALARM</b>; then security is a minute out.</li>
+        <li>You win if a guard catches them, the gas gets them, they're sealed in a room for 12 s, their <b>STRESS</b> stays maxed for 7 s, or security arrives at 6:00. Bonus: won with ⚡50+ left +30 · won by panic collapse +50.</li>
       </ul>
       <button class="btn" id="btn-help-close">CLOSE</button>
     </div>
@@ -87,7 +93,8 @@
     <div id="hud-time">----</div>
     <div id="hud-batt"><span class="batt"><i></i><i></i><i></i><i></i></span> <span id="hud-batt-pct">NV 100%</span><br><span class="dim-hud">BODYCAM-07</span></div>
     <div id="hud-timer">SECURITY ETA --:--</div>
-    <div id="hud-inv"><span id="inv-key" class="hidden">▣ KEYCARD</span> <span id="inv-bottles">🍾 ×3</span></div>
+    <div id="hud-inv"></div>
+    <div id="hud-intel"></div>
     <div id="crosshair"></div>
     <div id="prompt"></div>
     <div id="hint"></div>
@@ -123,9 +130,15 @@
       <section id="ov-select"><h3>SELECTED</h3><div id="ov-select-body"><p class="dim">Nothing selected.<br>Click a door, light, breaker or camera.</p></div></section>
       <section id="ov-traps"><h3>POWER <b id="power-val">40</b></h3>
         <div class="meter"><div id="power-fill"></div></div>
-        <button class="btn danger" id="trap-alarm">ALARM</button>
-        <button class="btn danger" id="trap-lockdown">LOCKDOWN ×1</button>
-        <button class="btn" id="trap-tripwire">TRIPWIRE</button>
+        <div class="trap-grid">
+          <button class="btn" id="trap-tripwire">TRIPWIRE</button>
+          <button class="btn danger" id="trap-alarm">ALARM</button>
+          <button class="btn danger" id="trap-lockdown">LOCKDOWN ×1</button>
+          <button class="btn danger" id="trap-blackout">BLACKOUT ×1</button>
+          <button class="btn hidden" id="trap-backup">BACKUP GUARD</button>
+          <button class="btn hidden" id="trap-sensor">MOVE SENSOR</button>
+        </div>
+        <button class="btn ready-btn hidden" id="trap-ready">READY — START ROUND</button>
       </section>
       <section id="ov-audio"><h3>AUDIO INTERCEPT</h3><canvas id="icpt" width="300" height="70"></canvas>
         <div class="stress-row"><span>STRESS</span><div class="meter"><div id="stress-fill"></div></div><b id="stress-val">0%</b></div>
@@ -180,6 +193,7 @@
           <h1></h1>
           <p></p>
           <div id="match-score"></div>
+          <div id="bonuses"></div>
           <div id="stats"></div>
         </div>
         <canvas id="replay" width="560" height="230"></canvas>
@@ -194,6 +208,18 @@
         <button class="btn hidden" id="btn-newround">PLAY AGAIN</button>
         <button class="btn" id="btn-menu">BACK TO MENU</button>
       </div>
+    </div>
+  </div>
+
+  <!-- ======================= LOADOUT (both roles, every round) ======================= -->
+  <div id="loadout" class="overlay hidden">
+    <div class="panel lo-panel">
+      <div class="lo-head"><h2 id="lo-title">LOADOUT</h2><span id="lo-timer"></span></div>
+      <div id="lo-step" class="dim small"></div>
+      <div id="lo-entrances" class="lo-grid"></div>
+      <div class="lo-label">ITEMS</div>
+      <div id="lo-items" class="lo-grid"></div>
+      <div class="lo-foot"><button class="btn big" id="lo-ready" disabled>READY</button><span id="lo-status" class="dim small"></span></div>
     </div>
   </div>
 

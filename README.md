@@ -23,18 +23,20 @@ Then open <http://localhost:8000> in desktop Chrome or Edge.
 |---|---|
 | **HOST (OVERSEER)** | Opens a room and shows a 5-character code. |
 | **JOIN (THIEF)** | Type the code and join. The browser asks for your microphone. |
-| **SOLO PRACTICE** | Thief only, offline. Use it to try the look, doors, loot and extraction. |
+| **SOLO PRACTICE** | Thief only, offline (no Overseer, no guard). Use it to try the loadout, drone, look, doors, loot and extraction. |
 | **LOCAL TEST: OVERSEER TAB / THIEF TAB** | Two tabs in the *same* browser talk over `BroadcastChannel`. It needs no internet and sends no voice; the Overseer hears simulated breathing instead. |
 
 To test online play on one machine, open two windows (not two tabs of one window, because background tabs get throttled). Click **Host** in one and **Join** with the code in the other. **Wear headphones**, or the Thief's mic will pick up the Overseer's speakers.
 
 ## Controls
 
-**Thief:** `WASD` move · mouse look · `Shift` sprint · `Ctrl` toggle crouch (or hold `C`) · `F` flashlight · `N` night vision / colour · `E` interact (loot, keycard, hide, pick a lock) · `G` throw a bottle · `SPACE` set a pin while picking · `O` settings · `Esc` release the mouse (the pause screen has a SETTINGS button) · `F9` shadows on/off
+**Thief:** `WASD` move · mouse look · `Shift` sprint · `Ctrl` toggle crouch (or hold `C`) · `F` flashlight · `N` night vision / colour · `E` interact (loot, keycard, hide, pick a lock) · `G` throw a bottle · `Q` camera jammer · `SPACE` set a pin while picking · `ENTER` ready (prep) · `O` settings · `Esc` release the mouse (the pause screen has a SETTINGS button) · `F9` shadows on/off
 
 **Doors:** aim at a door, **hold the left mouse button** and move the mouse sideways. Faster than about 60°/s it creaks and the Overseer gets a noise ping. Locked doors rattle.
 
-**Overseer:** click a door, light, breaker or camera on the map, then use the button in **SELECTED** (or press `Space`). The traps are **ALARM**, **GAS VENT** and **LOCKDOWN** (once per round).
+**Scout drone (prep):** `WASD` drive · mouse aim the camera · `Shift` boost · `ENTER` ready.
+
+**Overseer:** click a door, light, breaker, camera or room on the map, then use the button in **SELECTED** (or press `Space`). The trap panel has **TRIPWIRE**, **ALARM**, **LOCKDOWN** (once), **BLACKOUT** (once) and, with the right loadout, **BACKUP GUARD** and **MOVE SENSOR**. In prep, **READY — START ROUND** ends planning early.
 
 Crouch is a *toggle* on `Ctrl` so you never hold Ctrl while pressing W, which would close the tab. The page also asks before closing during a round.
 
@@ -82,26 +84,79 @@ For strict networks, add a TURN relay with `?turn=turn:HOST:3478&turnuser=USER&t
 
 ## Rules
 
-A match is **best of 3 rounds**. Each round lasts at most **6:00**.
+A match is **best of 3 rounds**. Each round has three phases:
 
-**The Thief wins** by carrying any loot (the gold bar or the documents) into the green **EXIT** zone.
+1. **LOADOUT (40 s).** Both players pick **2 items**. The Thief also picks a **way in**.
+2. **PREP (45 s).** The Overseer plans; the Thief scouts with a drone. Ends early when both are ready.
+3. **LIVE (6:00).** The heist. The security clock starts here.
+
+### The building
+
+The map is a **ring**: four corridors run round a block of rooms (offices, security office, server room, storage), with the plant room, vault and loading dock on the east side and the locker room and janitor's closet on the west. The corridors form a loop, so there is always a second way round, and every loot room has **two ways in** (offices: north or west door; server room: west or south door; vault: from the east corridor or the loading dock, then through the barred gate), so the guard can be dodged by going the other way. Rooms are dressed so you can tell them apart and so they break line of sight: cubicle partitions and desks in the offices, a maze of server racks, shelving rows and crates in storage, a barred steel cage and gate in the vault, pallets on the dock. Tall furniture blocks cameras and guards; low furniture (desks, crates) hides you only while crouched.
+
+**Entrances.** Each round the **main door** is open plus one random other:
+
+| Entrance | |
+|---|---|
+| **Main door** | Far from everything. Dark. |
+| **Loading dock** | Next to the vault, but lit and under a camera. |
+| **Roof hatch** | A crawl-only duct along the south side. Silent, slow, and too narrow for the gold bar. |
+
+The Thief starts at the entrance they picked and can leave by **any open entrance's** green EXIT zone.
+
+**The Thief wins** by carrying any loot (the gold bar or the documents) into an open **EXIT** zone.
 
 **The Overseer wins** if:
 
-- the **guard** touches the Thief,
+- a **guard** touches the Thief, or opens the hiding spot they're in during a **sweep**,
 - the Thief stays in a **gassed room** for about 4.6 s of the gas,
-- the Thief is **sealed** in a room (every door locked, not the entry) for **12 s**,
+- the Thief is **sealed** in a room (every door locked, no other way out) for **12 s**,
 - the Thief's **panic** (shown as STRESS on the Overseer's screen) stays at max for **7 s** and they collapse, or
 - the **security timer** runs out while the Thief is still inside.
 
+### Scoring: big wins and narrow wins
+
+The winner gets **100 points plus style bonuses**, shown ✔/✗ on the score screen with a tier (NARROW WIN, CLEAN WIN, BIG WIN, PERFECT HEIST / TOTAL CONTROL). Points add up over the match next to the round wins.
+
+| Thief bonus | | Overseer bonus | |
+|---|---|---|---|
+| GHOST — never spotted | +50 | POWER TO SPARE — won with ⚡50+ left | +30 |
+| GOLD RUN — took the gold, not the documents | +40 | BROKEN — won by panic collapse, not the timer | +50 |
+| CLEAN GETAWAY — out with 2:00+ left | +30 | | |
+
+### Loadouts (pick 2 each round)
+
+| Thief | | Overseer | |
+|---|---|---|---|
+| **Bottles ×3** (`G`) | throw to fake a noise | **+1 tripwire** | one more free in prep, one more allowed |
+| **Camera jammer** (`Q`) | aim at a camera: NO SIGNAL for 10 s, 2 charges | **Backup guard** | a second guard for 30 s, once (⚡20) |
+| **Fast lockpick** | 2 pins instead of 3, wider sweet spot | **Mobile sensor** | a motion sensor you can move anywhere (free in prep, ⚡10 later) |
+| **Spare NV battery** | a second full charge, swapped in automatically | **Fast recharge** | power refills 40% faster |
+| **Soft shoes** | quieter steps; sprinting carries half as far; glass barely crunches | | |
+
+Without bottles you have no bottles: everything the Thief carries is a choice.
+
+### Prep (45 s)
+
+- **Overseer:** place **2 free tripwires** (3 with the item), **reinforce one door** (locked and can't be picked; never the only door of a room), aim the cameras, and set the guard to **ROAM** or **HOLD** a room (select a room → GUARD: HOLD HERE). Locks, lights, gas and traps wait for the round. Power doesn't recharge in prep.
+- **Thief:** your body waits at your entrance. You drive a small, **noisy** scout drone that slips under doors and through the open roof duct. When its camera sees the **keycard** or the **loot room** (its red reader or the loot), it's marked with a label that shows through walls for the rest of the round, and the HUD lists your intel. If a security camera or a guard sees the drone, the Overseer can **click it on the map to destroy it**. Guards and sound sensors hear it buzz. `ENTER` = ready.
+
+### "Oh no" moments
+
+- **Sweeps.** Every ~60 s a guard announces a sweep of a random room on the radio (the Thief hears it if near) and searches it, **opening every hiding spot** in it. The Overseer can order one early: select a room → SWEEP NOW (⚡20).
+- **Blackout** (⚡30, once). All power off for 8 s: every light dies, and the Overseer's cameras, sensors and tripwires go dead too. Power doesn't recharge during it.
+- **Silent alarm.** Lifting the **gold** starts a 30 s countdown on the Overseer's screen. When it hits zero, security is at most **1:00** away and every guard hunts the Thief's last known position. The documents don't trip it.
+- **Noise you can't control.** Each round three patches of **broken glass** (they glint in night vision; crouch or soft shoes to quiet them) and two **loose floor panels** (they always clank) are scattered on the floors. The Overseer's map shows where they are, and the intercept log names them.
+
 ### The Thief
 
-- **Randomised vault:** each round the loot spawns in one of three rooms (vault, server room or security office), behind a door with a **red keycard reader**. The **keycard** is hidden in another room. Using the card turns the reader green, and the Overseer is told.
+- **Randomised vault:** each round the loot spawns in one of three rooms (vault, server room or offices), behind a door with a **red keycard reader**. The **keycard** is hidden in another room. Using the card turns the reader green, and the Overseer is told.
 - **Panic is your health.** It goes up with alarms (+30%, plus ringing ears), lights dying in your room (+20%), a door locking behind you (+30%), being shoved by a locking door (+25%), gas (+30%/s), the guard (seeing it +10–18%/s, being chased +35%/s), cameras on you and exhaustion. It comes down slowly, faster when you're still or crouched in the dark, and fastest when hiding. While something is scaring you, it won't calm.
-- **Hiding:** press `E` at a locker or the security desk. You can't move and only look out through the slits, but panic drains fast and cameras and motion sensors can't see you. The guard can, if it watched you go in.
+- **Hiding:** press `E` at a locker, a desk or a cabinet. You can't move and only look out through the slits, but panic drains fast and cameras and motion sensors can't see you. A guard can, if it watched you go in, and a guard **sweeping** the room opens every hiding spot in it.
+- **Reinforced doors** can't be picked. Go round the ring.
 - **Lockpicking:** press `E` at a locked door. A needle sweeps across a bar; press `SPACE` or click in the green zone to set each of the 3 pins (about 5–8 s in total). A miss makes a loud scrape the Overseer hears, and a pin slips. Keycard readers can't be picked.
-- **Bottles (`G`):** you have 3. A thrown bottle smashes where it lands, and the Overseer hears glass breaking there. It also trips sound sensors and draws the guard. Use it as bait.
-- **The gold bar** takes two hands: no flashlight, no sprinting, 60% speed, and dropping it is loud.
+- **Bottles (`G`, loadout item):** you have 3. A thrown bottle smashes where it lands, and the Overseer hears glass breaking there. It also trips sound sensors and draws the guard. Use it as bait.
+- **The gold bar** takes two hands: no flashlight, no sprinting, 60% speed, it won't fit through the roof duct, it trips the silent alarm, and dropping it is loud.
 
 ### The Overseer
 
@@ -112,8 +167,12 @@ The Overseer has one **POWER** meter (max 100, starting at 40, refilling at abou
 | Light on/off | 5 | Click the room |
 | Lock a door | 10 | The same door can't be re-locked for 4 s. A locking door **shoves** the Thief out of the doorway. Unlocking is free |
 | Send the guard | 10 | Click a room |
+| Sweep now | 20 | Click a room. The guard searches it and opens its hiding spots |
+| Move mobile sensor | 10 | Loadout item. Free in prep |
+| Backup guard | 20 | Loadout item. Once, for 30 s |
+| Blackout | 30 | Once per round. 8 s, your cameras too |
 | Circuit breaker | 15 | Kills or restores a group of lights |
-| Tripwire | 15 | Up to 3. Click TRIPWIRE, then a corridor. The beam is infrared, so the Thief sees it clearly only through night vision |
+| Tripwire | 15 | Up to 3 (4 with the item); the first 2–3 are free in prep. Click TRIPWIRE, then a corridor or doorway. The beam is infrared, so the Thief sees it clearly only through night vision |
 | Ping | 20 | Radar sweep of a room. Shows contact if the Thief is moving or panicking there |
 | Alarm | 25 | |
 | Gas a room | 40 | 3 s of warning hiss (the Thief hears it), then 5 s of gas |
@@ -121,8 +180,9 @@ The Overseer has one **POWER** meter (max 100, starting at 40, refilling at abou
 
 Turning cameras and switching on SWEEP are free.
 
-- **Cameras** can be turned (◀ ▶) or set to **SWEEP**. **Night-vision cameras** (Corridor B and the vault) see in the dark up to 6 m, and they see the Thief's **infrared lamp** at full range. That's the counter to night vision.
-- **The guard** is your avatar. It patrols, investigates noises (creaks, bottles, sprinting, picking a lock), and once it's suspicious enough it chases at a run. It sees farther in lit rooms and when the Thief's flashlight is on, and less far when they're crouched in the dark. It opens doors, even locked ones (it has keys). Its bodycam is the 4th feed.
+- **Cameras** can be turned (◀ ▶) or set to **SWEEP**. There are five: the north and south corridors, the east corridor (NV), the vault (NV) and the loading dock. **Night-vision cameras** see in the dark up to 6 m, and they see the Thief's **infrared lamp** at full range. That's the counter to night vision.
+- **The guard** is your avatar. It patrols, investigates noises (creaks, bottles, sprinting, picking a lock), and once it's suspicious enough it chases at a run. It sees farther in lit rooms and when the Thief's flashlight is on, and less far when they're crouched in the dark. It opens doors, even locked ones (it has keys), but can't fit in the roof duct. Furniture blocks its view; low furniture only hides a crouching Thief. It can **ROAM** or **HOLD** one room. Its bodycam is the last feed.
+- **The map** also shows furniture, this round's glass and loose panels, the open entrances (closed ones crossed out), reinforced doors (orange), keycard doors (red square) and the next sweep.
 - **Fog of war:** the Thief appears on the map only when a camera or the guard sees them. Pings, sensors, tripwires, noise and the AUDIO INTERCEPT give you the rest.
 
 ### Feel and feedback
@@ -138,7 +198,7 @@ Turning cameras and switching on SWEEP are free.
   - A big **INTRUDER CONFIRMED** banner appears with a klaxon.
   - The UI frame changes with the alert state: CALM, SUSPICIOUS (amber), INTRUDER (red).
   - Log lines type themselves out.
-- **Both:** a score screen after every round (time, noise made, times spotted, power spent, locks picked, peak panic) with an animated **replay** of the Thief's path on the blueprint.
+- **Both:** a score screen after every round with the winner's **score, tier and bonus breakdown**, the stats (time, noise made, times spotted, power spent, locks picked, peak panic) and an animated **replay** of the Thief's path on the blueprint.
 
 ### Rounds, lobby and role swap
 
@@ -173,13 +233,17 @@ js/net.js       PeerJS + BroadcastChannel transport, mic call, heartbeat
 js/state.js     message types, tuning constants, helpers
 js/world.js     layout data + 3D world builder + collision
 js/thief.js     first-person controller, vision modes, battery, flashlight, doors, loot, panic
-js/thief_extras.js  hiding, bottles, keycard, lockpicking, guard view, tripwires, gas, timer, collapse
-js/guard.js     guard AI (nav grid + A*, patrol/investigate/chase) and its 3D model
+js/thief_extras.js  hiding, bottles, keycard, lockpicking, tripwires, gas, timer, collapse
+js/thief_prep.js    loadout + prep phases, scout drone + intel, items (jammer, battery, shoes), floor hazards, guards, blackout
+js/drone.js     the Thief's scout drone
+js/rules.js     loadout items and round scoring (bonuses, tiers)
+js/guard.js     guard AI (nav grid + A*, patrol/hold/investigate/sweep/hunt/chase) and its 3D model
 js/lockpick.js  lockpicking mini-game
 js/match.js     best-of-3 match state, briefings, score screen + replay, lobby
 js/hands.js     visible first-person hands (flashlight / documents / gold bar)
 js/settings.js  settings menu + saved preferences
-js/overseer.js  blueprint terminal, power, camera feeds, guard, controls, win rules
+js/overseer.js  blueprint terminal, power, camera feeds, guards, controls, win rules
+js/overseer_extras.js  phases, prep tools, drone kill, sweeps, blackout, silent alarm, backup guard, scoring
 js/postfx.js    bodycam shaders: night vision + colour, auto-exposure, motion blur
 js/audio.js     synthesized audio, HRTF 3D sound, room reverb, mic intercept
 ```
@@ -190,13 +254,13 @@ All messages are JSON `{ t, ...payload }`. The Overseer is the host and decides 
 
 | Type | Direction | Payload |
 |---|---|---|
-| `pos` | T → O (15/s) | `x,y,z,yaw,moving,sprinting,panic,fl,h(hidden),ir(NV lamp)` |
+| `pos` | T → O (15/s, live only) | `x,y,z,yaw,moving,sprinting,panic,fl,h(hiding-spot id or 0),ir(NV lamp)` |
 | `door` | T → O (≤10/s) | `id, angle` |
-| `lockDoor` | O → T | `id, locked` |
+| `lockDoor` | O → T | `id, locked, reinforced` |
 | `light` | O → T | `id, on` |
 | `trap` | O → T | `id` (`alarm`/`lockdown`) |
 | `loot` | T → O | `id, state` (`held`/`dropped`/`stolen`) |
-| `extract` | T → O | – |
+| `extract` | T → O | `item, exit` (entrance id) |
 | `caught` | O → T | – (legacy; rounds now end with `end`) |
 | `sensor` | T → O | `id` (sensor), or `id, kind:"noise", x, z` for creaks/drops/footsteps |
 | `hello` / `welcome` | T → O / O → T | handshake; `welcome` carries `round, lights, locks, over` |
@@ -206,9 +270,17 @@ All messages are JSON `{ t, ...payload }`. The Overseer is the host and decides 
 | `pick` / `keycard` | T → O | `id` — lock picked open / keycard used on a door |
 | `cam` | O → T | `id, yaw, on` — camera turned, swept or switched |
 | `trip` | O → T | `id, x0,z0,x1,z1` or `id, remove` — tripwires |
-| `guard` / `gdoor` | O → T | guard pose `x,z,yaw,st,m` (10 Hz) / the guard opens a door |
+| `guard` / `gdoor` | O → T | guard pose `gi,x,z,yaw,st,m,on` per guard (10 Hz) / a guard opens a door |
 | `gas` | O → T | `room, phase` (`warn` / `on` / `off`) |
 | `sonar` | O → T | `room` — ping sweep (the Thief hears it) |
-| `timer` | O → T | `left` — seconds until security arrives |
-| `end` | O → T | `winner, reason, stats, path, events, match` |
+| `timer` | O → T | `left, warn, response` — seconds until security arrives |
+| `end` | O → T | `winner, reason, stats, path, events, match, score, entrances` |
+| `phase` | O → T | `phase` (`loadout`/`prep`/`live`), `left`, `loadout`, `entrance` |
+| `loadout` | T → O | `items, entrance` |
+| `drone` | T → O / O → T | drone pose `x,z,yaw,m` (10 Hz, prep) / `dead` — the Overseer destroyed it |
+| `prepReady` | T → O | the Thief is done scouting |
+| `sweep` | O → T | `room, x, z` — a guard's radio announces a sweep |
+| `blackout` | O → T | `on`, `lights` (restored states) |
+| `jam` | T → O | `id` — camera jammed for 10 s |
+| `msensor` | O → T | `id, x, z, on` — the mobile motion sensor |
 | `lobby` / `ready` / `next` | both | ready-up, role swap, and the hand-off code for the next round |

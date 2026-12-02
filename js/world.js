@@ -4,10 +4,31 @@
 //   buildWorld()  : creates the 3D meshes, lights and colliders from `layout`
 //   resolveCircle : pushes a circle (the player) out of walls/doors
 //   roomAt()      : which room a point is in
-//   segmentBlocked: 2D line-of-sight test against walls (used by cameras)
+//   segmentBlocked: 2D line-of-sight test against walls and closed doors
+//   losBlocked    : the same, plus tall cover (shelves, racks, partitions) and,
+//                   for a crouched target, low cover (desks, crates)
 //
 // Coordinates: metres. X goes east (right on the blueprint), Z goes south
-// (down on the blueprint), Y is up. The building sits on a 4 m grid.
+// (down on the blueprint), Y is up.
+//
+// THE MAP IS A RING. Four corridors form a loop around a central block, so
+// every room can be reached clockwise or anticlockwise and the guard can be
+// dodged by going the other way round. Each loot room has TWO ways in.
+//
+//   +-------+--------------- NORTH CORRIDOR ----------------+-------+
+//   | ENTRY D1                                               D9 PLANT |
+//   |       +--+  OFFICES (D2,D3)  | SECURITY (D4,D5)  +--+  ROOM    |
+//   +-------+W |   cubicles        |  breakers, desk   |E +---------+
+//   |LOCKERS|  +-------------------+-------------------+  | VAULT    |
+//   |  D14  |C |  SERVER ROOM      |  STORAGE          |C D10 [gate]|
+//   +-------+O |  rack maze        |  shelving rows    |O |   D11    |
+//   |JANITOR|R |  (D7,D8)          |  (D5,D6)          |R +---D12---+
+//   |  D15  |  +-------------------+-------------------+  | LOADING  |
+//   +--vent-+------------ SOUTH CORRIDOR ------------- D13  DOCK     |
+//      ROOF DUCT (crawl, from the roof hatch)                 shutter |
+//
+// Walls are generated from the room rectangles (shared edges merge), minus
+// door gaps and `openings` (the corridor corners and the duct mouth).
 // =============================================================================
 import * as THREE from 'three';
 import { CFG } from './state.js';
@@ -16,64 +37,106 @@ export const WALL_H = 3.2;     // ceiling height
 export const WALL_T = 0.3;     // wall thickness
 export const DOOR_W = 1.6;     // door width
 export const DOOR_H = 2.4;     // door height (a lintel fills the gap above)
+export const DUCT_H = 1.2;     // the roof duct's low ceiling
+
+const PI = Math.PI;
 
 // -----------------------------------------------------------------------------
 // LAYOUT DATA — edit this to change the map. Both clients build from it.
 // -----------------------------------------------------------------------------
 export const layout = {
-  bounds: { x0: 0, z0: 0, x1: 40, z1: 14 },
+  bounds: { x0: 0, z0: 0, x1: 48, z1: 30 },
 
-  // Rooms are rectangles [x0,z0] -> [x1,z1]. Used for labels, lighting rules,
-  // "which room is the thief in" and the trapped-in-a-room rule.
+  // Rooms are rectangles [x0,z0] -> [x1,z1]. Walls are built along their
+  // edges. corridor = part of the ring (open ends, never "sealed").
+  // crawl = crouch-only, the guard can't go in.
   rooms: [
-    { id: 'entry',  name: 'ENTRY / EXTRACTION', x0: 0,  z0: 0, x1: 8,  z1: 8 , reverb: 'small' , floor: 'concrete' },
-    { id: 'corrA',  name: 'CORRIDOR A',         x0: 8,  z0: 2, x1: 24, z1: 6, corridor: true , reverb: 'corridor' , floor: 'concrete' },
-    { id: 'sec',    name: 'SECURITY OFFICE',    x0: 8,  z0: 6, x1: 16, z1: 14 , reverb: 'small' , floor: 'tile' },
-    { id: 'server', name: 'SERVER ROOM',        x0: 16, z0: 6, x1: 24, z1: 14 , reverb: 'dead' , floor: 'metal' },
-    { id: 'corrB',  name: 'CORRIDOR B',         x0: 24, z0: 2, x1: 40, z1: 6, corridor: true , reverb: 'corridor' , floor: 'concrete' },
-    { id: 'vent',   name: 'VENT ROOM',          x0: 24, z0: 6, x1: 32, z1: 14 , reverb: 'small' , floor: 'metal' },
-    { id: 'vault',  name: 'VAULT',              x0: 32, z0: 6, x1: 40, z1: 14 , reverb: 'large' , floor: 'concrete' },
+    { id: 'entry',   name: 'ENTRY / MAIN DOOR', x0: 0,  z0: 0,  x1: 8,  z1: 8,  reverb: 'small',    floor: 'concrete' },
+    { id: 'corrN',   name: 'NORTH CORRIDOR',    x0: 8,  z0: 0,  x1: 40, z1: 4,  reverb: 'corridor', floor: 'concrete', corridor: true },
+    { id: 'corrW',   name: 'WEST CORRIDOR',     x0: 8,  z0: 4,  x1: 12, z1: 24, reverb: 'corridor', floor: 'concrete', corridor: true },
+    { id: 'corrS',   name: 'SOUTH CORRIDOR',    x0: 8,  z0: 24, x1: 40, z1: 28, reverb: 'corridor', floor: 'concrete', corridor: true },
+    { id: 'corrE',   name: 'EAST CORRIDOR',     x0: 36, z0: 4,  x1: 40, z1: 24, reverb: 'corridor', floor: 'concrete', corridor: true },
+    { id: 'offices', name: 'OFFICES',           x0: 12, z0: 4,  x1: 24, z1: 14, reverb: 'small',    floor: 'carpet' },
+    { id: 'sec',     name: 'SECURITY OFFICE',   x0: 24, z0: 4,  x1: 36, z1: 12, reverb: 'small',    floor: 'tile' },
+    { id: 'server',  name: 'SERVER ROOM',       x0: 12, z0: 14, x1: 24, z1: 24, reverb: 'dead',     floor: 'metal' },
+    { id: 'storage', name: 'STORAGE',           x0: 24, z0: 12, x1: 36, z1: 24, reverb: 'large',    floor: 'concrete' },
+    { id: 'plant',   name: 'PLANT ROOM',        x0: 40, z0: 0,  x1: 48, z1: 8,  reverb: 'small',    floor: 'metal' },
+    { id: 'vault',   name: 'VAULT',             x0: 40, z0: 8,  x1: 48, z1: 20, reverb: 'large',    floor: 'concrete' },
+    { id: 'dock',    name: 'LOADING DOCK',      x0: 40, z0: 20, x1: 48, z1: 30, reverb: 'large',    floor: 'concrete' },
+    { id: 'lockers', name: 'LOCKER ROOM',       x0: 0,  z0: 8,  x1: 8,  z1: 18, reverb: 'small',    floor: 'tile' },
+    { id: 'janitor', name: 'JANITOR',           x0: 0,  z0: 18, x1: 8,  z1: 28, reverb: 'small',    floor: 'concrete' },
+    { id: 'duct',    name: 'ROOF DUCT',         x0: 3,  z0: 28, x1: 18, z1: 29.6, reverb: 'dead',   floor: 'metal', crawl: true },
   ],
 
-  // Wall centre-lines. 'x' walls run along X at a fixed z; 'z' walls run along
-  // Z at a fixed x. Door gaps are cut out automatically where doors sit.
-  walls: [
-    { axis: 'z', at: 0,  from: 0, to: 8 },
-    { axis: 'z', at: 8,  from: 0, to: 14 },
-    { axis: 'z', at: 16, from: 6, to: 14 },
-    { axis: 'z', at: 24, from: 2, to: 14 },
-    { axis: 'z', at: 32, from: 6, to: 14 },
-    { axis: 'z', at: 40, from: 2, to: 14 },
-    { axis: 'x', at: 0,  from: 0, to: 8 },
-    { axis: 'x', at: 8,  from: 0, to: 8 },
-    { axis: 'x', at: 2,  from: 8, to: 40 },
-    { axis: 'x', at: 6,  from: 8, to: 40 },
-    { axis: 'x', at: 14, from: 8, to: 40 },
+  // Gaps in the generated walls that have no door. lintel = height of the
+  // wall piece left above the gap (the duct mouth is crawl-height).
+  openings: [
+    { axis: 'x', at: 4,  from: 8,   to: 12 },    // N / W corridor corner
+    { axis: 'x', at: 4,  from: 36,  to: 40 },    // N / E
+    { axis: 'x', at: 24, from: 8,   to: 12 },    // W / S
+    { axis: 'x', at: 24, from: 36,  to: 40 },    // E / S
+    { axis: 'x', at: 28, from: 3.9, to: 5.3, lintel: DUCT_H, duct: true },  // janitor -> roof duct
+  ],
+
+  // Extra see-through walls made of steel bars (the vault cage).
+  bars: [
+    { axis: 'z', at: 44.5, from: 8, to: 20 },
   ],
 
   // Hinged doors. axis = direction of the wall the door sits in.
   // swing = +1/-1 picks which side the door opens towards.
+  // Axis-'x' doors: -1 opens south, +1 north. Axis-'z' doors: -1 west, +1 east.
   doors: [
-    { id: 'D1', name: 'ENTRY DOOR',    axis: 'z', x: 8,  z: 4, swing: -1, rooms: ['entry', 'corrA'] },
-    { id: 'D2', name: 'SECURITY DOOR', axis: 'x', x: 12, z: 6, swing: -1, rooms: ['corrA', 'sec'] },
-    { id: 'D3', name: 'SERVER DOOR',   axis: 'x', x: 20, z: 6, swing: -1, rooms: ['corrA', 'server'] },
-    { id: 'D4', name: 'BULKHEAD A/B',  axis: 'z', x: 24, z: 4, swing: -1, rooms: ['corrA', 'corrB'] },
-    { id: 'D5', name: 'VENT DOOR',     axis: 'x', x: 28, z: 6, swing: -1, rooms: ['corrB', 'vent'] },
-    { id: 'D6', name: 'VAULT DOOR',    axis: 'x', x: 36, z: 6, swing: -1, rooms: ['corrB', 'vault'] },
+    { id: 'D1',  name: 'ENTRY DOOR',      axis: 'z', x: 8,    z: 2,  swing: -1, rooms: ['corrN', 'entry'] },
+    { id: 'D2',  name: 'OFFICES NORTH',   axis: 'x', x: 18,   z: 4,  swing: -1, rooms: ['corrN', 'offices'] },
+    { id: 'D3',  name: 'OFFICES WEST',    axis: 'z', x: 12,   z: 9,  swing: 1,  rooms: ['corrW', 'offices'] },
+    { id: 'D4',  name: 'SECURITY',        axis: 'x', x: 30,   z: 4,  swing: -1, rooms: ['corrN', 'sec'] },
+    { id: 'D5',  name: 'SECURITY / STORE', axis: 'x', x: 30,  z: 12, swing: -1, rooms: ['sec', 'storage'] },
+    { id: 'D6',  name: 'STORAGE EAST',    axis: 'z', x: 36,   z: 18, swing: -1, rooms: ['corrE', 'storage'] },
+    { id: 'D7',  name: 'SERVER WEST',     axis: 'z', x: 12,   z: 19, swing: 1,  rooms: ['corrW', 'server'] },
+    { id: 'D8',  name: 'SERVER SOUTH',    axis: 'x', x: 18,   z: 24, swing: 1,  rooms: ['corrS', 'server'] },
+    { id: 'D9',  name: 'PLANT ROOM',      axis: 'z', x: 40,   z: 2,  swing: 1,  rooms: ['corrN', 'plant'] },
+    { id: 'D10', name: 'VAULT WEST',      axis: 'z', x: 40,   z: 11, swing: 1,  rooms: ['corrE', 'vault'] },
+    { id: 'D11', name: 'VAULT GATE',      axis: 'z', x: 44.5, z: 14, swing: 1,  rooms: ['vault', 'vault'], bars: true },
+    { id: 'D12', name: 'VAULT / DOCK',    axis: 'x', x: 42,   z: 20, swing: -1, rooms: ['vault', 'dock'] },
+    { id: 'D13', name: 'DOCK',            axis: 'z', x: 40,   z: 26, swing: 1,  rooms: ['corrS', 'dock'] },
+    { id: 'D14', name: 'LOCKER ROOM',     axis: 'z', x: 8,    z: 13, swing: -1, rooms: ['corrW', 'lockers'] },
+    { id: 'D15', name: 'JANITOR',         axis: 'z', x: 8,    z: 21, swing: -1, rooms: ['corrW', 'janitor'] },
+  ],
+
+  // Ways into the building. Each round the host opens MAIN + one other.
+  // The Thief starts at one of the open ones and can leave by either.
+  entrances: [
+    { id: 'main', name: 'MAIN DOOR',    spawn: { x: 2.2, z: 2.2, yaw: -1.6 },
+      exit: { x0: 0.6, z0: 0.6, x1: 3.6, z1: 3.6 }, desc: 'Far from everything. Dark. The usual way in.' },
+    { id: 'dock', name: 'LOADING DOCK', spawn: { x: 46.6, z: 25, yaw: PI / 2 },
+      exit: { x0: 45.6, z0: 23.4, x1: 47.7, z1: 26.6 }, desc: 'Right next to the vault — but lit, and under a camera.' },
+    { id: 'vent', name: 'ROOF HATCH',   spawn: { x: 17.2, z: 28.8, yaw: PI / 2 },
+      exit: { x0: 15.6, z0: 28.15, x1: 17.85, z1: 29.45 }, noGold: true,
+      desc: 'Silent crawl through the roof duct. Crouch only. The gold bar won’t fit.' },
   ],
 
   // Room lights (PointLights). `breaker` groups lights for the kill switch.
   lights: [
-    { id: 'L1', room: 'entry',  x: 4,  z: 4,  breaker: 'A' },
-    { id: 'L2', room: 'corrA',  x: 16, z: 4,  breaker: 'A' },
-    { id: 'L3', room: 'sec',    x: 12, z: 10, breaker: 'A' },
-    { id: 'L4', room: 'server', x: 20, z: 10, breaker: 'B' },
-    { id: 'L5', room: 'corrB',  x: 32, z: 4,  breaker: 'B' },
-    { id: 'L6', room: 'vault',  x: 36, z: 10, breaker: 'B' },
+    { id: 'L1',  room: 'entry',   x: 4,    z: 4,    breaker: 'A' },
+    { id: 'L2',  room: 'corrN',   x: 16,   z: 2,    breaker: 'A' },
+    { id: 'L3',  room: 'corrN',   x: 32,   z: 2,    breaker: 'B' },
+    { id: 'L4',  room: 'corrW',   x: 10,   z: 14,   breaker: 'A' },
+    { id: 'L5',  room: 'corrS',   x: 16,   z: 26,   breaker: 'A' },
+    { id: 'L6',  room: 'corrS',   x: 32,   z: 26,   breaker: 'B' },
+    { id: 'L7',  room: 'corrE',   x: 38,   z: 14,   breaker: 'B' },
+    { id: 'L8',  room: 'offices', x: 18,   z: 9,    breaker: 'A', color: 0xf4f6ff },
+    { id: 'L9',  room: 'sec',     x: 30,   z: 8,    breaker: 'A' },
+    { id: 'L10', room: 'server',  x: 18,   z: 19,   breaker: 'A', color: 0xa9c6ff },
+    { id: 'L11', room: 'storage', x: 30,   z: 18,   breaker: 'B', color: 0xffe2b0 },
+    { id: 'L12', room: 'vault',   x: 44.5, z: 14,   breaker: 'B', color: 0xfff0c8 },
+    { id: 'L13', room: 'dock',    x: 44,   z: 25,   breaker: 'B', color: 0xffb860 },
+    { id: 'L14', room: 'lockers', x: 4,    z: 12.5, breaker: 'A' },
+    { id: 'L15', room: 'plant',   x: 42,   z: 4,    breaker: 'B', color: 0xd8ffd0 },
   ],
   breakers: [
-    { id: 'A', name: 'BREAKER A (WEST)', x: 9.2,  z: 12.8 },
-    { id: 'B', name: 'BREAKER B (EAST)', x: 10.4, z: 12.8 },
+    { id: 'A', name: 'BREAKER A (WEST)', x: 24.7, z: 6.2 },
+    { id: 'B', name: 'BREAKER B (EAST)', x: 24.7, z: 7.6 },
   ],
 
   // Security cameras. yaw = direction in the map plane (radians, 0 = east,
@@ -81,76 +144,187 @@ export const layout = {
   // up to nvRange, and sees the Thief's infrared lamp at full range.
   // sweep = how far (radians) the Overseer can turn it either side of yaw.
   cameras: [
-    { id: 'C1', name: 'CAM 1 // CORRIDOR A',    x: 8.4,  y: 2.9, z: 2.4,  yaw: 0.18,           fov: 60, range: 16, nv: false, sweep: 0.55 },
-    { id: 'C2', name: 'CAM 2 // CORRIDOR B (NV)', x: 39.6, y: 2.9, z: 2.4,  yaw: Math.PI - 0.18, fov: 60, range: 16, nv: true, nvRange: 6, sweep: 0.55 },
-    { id: 'C3', name: 'CAM 3 // VAULT (NV)',    x: 39.6, y: 2.9, z: 13.6, yaw: -2.36,          fov: 70, range: 11, nv: true, nvRange: 6, sweep: 0.6 },
+    { id: 'C1', name: 'CAM 1 // NORTH CORRIDOR',  x: 8.4,  y: 2.9, z: 0.4,  yaw: 0.1,          fov: 60, range: 22, nv: false, sweep: 0.5 },
+    { id: 'C2', name: 'CAM 2 // EAST CORR (NV)',  x: 39.6, y: 2.9, z: 4.4,  yaw: PI / 2 + 0.1, fov: 60, range: 20, nv: true, nvRange: 6, sweep: 0.5 },
+    { id: 'C3', name: 'CAM 3 // VAULT (NV)',      x: 47.6, y: 2.9, z: 8.4,  yaw: 2.2,          fov: 75, range: 13, nv: true, nvRange: 6, sweep: 0.5 },
+    { id: 'C4', name: 'CAM 4 // LOADING DOCK',    x: 47.6, y: 2.9, z: 29.6, yaw: -2.0,         fov: 80, range: 14, nv: false, sweep: 0.5 },
+    { id: 'C5', name: 'CAM 5 // SOUTH CORRIDOR',  x: 8.4,  y: 2.9, z: 27.6, yaw: -0.1,         fov: 60, range: 22, nv: false, sweep: 0.5 },
   ],
 
   // Sensors: 'motion' trips when the thief moves inside the radius,
   // 'sound' trips on sprinting or noise events (creaks, drops) inside it.
+  // mobile = the Overseer's MOBILE SENSOR loadout item (only active if picked).
   sensors: [
-    { id: 'S1', name: 'MOTION: CORRIDOR A', kind: 'motion', x: 18, z: 4,  r: 2.0 },
-    { id: 'S2', name: 'MOTION: SERVER ROOM', kind: 'motion', x: 20, z: 11, r: 2.5 },
-    { id: 'S3', name: 'SOUND: VAULT',       kind: 'sound',  x: 36, z: 9,  r: 6.0 },
+    { id: 'S1', name: 'MOTION: WEST CORRIDOR', kind: 'motion', x: 10, z: 17,   r: 2.0 },
+    { id: 'S2', name: 'MOTION: SERVER ROOM',   kind: 'motion', x: 18, z: 20.4, r: 2.0 },
+    { id: 'S3', name: 'SOUND: VAULT',          kind: 'sound',  x: 46, z: 14,   r: 5.0 },
+    { id: 'S4', name: 'SOUND: STORAGE',        kind: 'sound',  x: 30, z: 19,   r: 4.5 },
+    { id: 'S5', name: 'MOBILE SENSOR',         kind: 'motion', x: 38, z: 18,   r: 2.5, mobile: true },
   ],
 
-  // Ceiling gas vents: the Overseer can gas any room except the entry.
+  // Ceiling gas vents: the Overseer can gas any room listed here.
   vents: [
-    { room: 'corrA',  x: 12, z: 4 },
-    { room: 'sec',    x: 14, z: 8.5 },
-    { room: 'server', x: 20, z: 8 },
-    { room: 'corrB',  x: 35, z: 4 },
-    { room: 'vent',   x: 28, z: 10 },
-    { room: 'vault',  x: 34.5, z: 9.5 },
+    { room: 'corrN', x: 24, z: 2 },    { room: 'corrW', x: 10, z: 10 },  { room: 'corrS', x: 24, z: 26 },
+    { room: 'corrE', x: 38, z: 8 },    { room: 'offices', x: 15, z: 9.5 }, { room: 'sec', x: 33, z: 9 },
+    { room: 'server', x: 21, z: 22.8 }, { room: 'storage', x: 26, z: 18.8 }, { room: 'vault', x: 42, z: 16 },
+    { room: 'dock', x: 44, z: 28 },    { room: 'plant', x: 42, z: 6.5 }, { room: 'lockers', x: 4, z: 10 },
+    { room: 'janitor', x: 4, z: 24 },
   ],
-  alarm: { id: 'alarm', x: 16, z: 2.25 },
+  alarms: [{ x: 24, z: 0.25 }, { x: 24, z: 27.75 }],
 
   // Hiding spots. face = direction (radians, map yaw) the Thief looks out.
+  // Desks are built automatically (w = width).
   hides: [
-    { id: 'H1', type: 'locker', name: 'LOCKER', x: 0.45, z: 5.2,   face: 0 },
-    { id: 'H2', type: 'locker', name: 'LOCKER', x: 20.5, z: 2.45,  face: Math.PI / 2 },
-    { id: 'H3', type: 'locker', name: 'LOCKER', x: 30.5, z: 2.45,  face: Math.PI / 2 },
-    { id: 'H4', type: 'locker', name: 'LOCKER', x: 18.6, z: 13.55, face: -Math.PI / 2 },
-    { id: 'H5', type: 'locker', name: 'LOCKER', x: 31.55, z: 12.4, face: Math.PI },
-    { id: 'H6', type: 'desk',   name: 'UNDER DESK', x: 12, z: 12.6, face: -Math.PI / 2 },
+    { id: 'H1',  type: 'locker', name: 'LOCKER', x: 0.45,  z: 6.5,   face: 0 },
+    { id: 'H2',  type: 'locker', name: 'LOCKER', x: 26,    z: 0.45,  face: PI / 2 },
+    { id: 'H3',  type: 'locker', name: 'LOCKER', x: 0.45,  z: 10.5,  face: 0 },
+    { id: 'H4',  type: 'locker', name: 'LOCKER', x: 0.45,  z: 16,    face: 0 },
+    { id: 'H5',  type: 'desk',   name: 'UNDER DESK', x: 27, z: 10.9, face: -PI / 2, w: 3.0, monitors: true },
+    { id: 'H6',  type: 'desk',   name: 'UNDER DESK', x: 20.8, z: 13.2, face: -PI / 2, w: 2.0 },
+    { id: 'H7',  type: 'locker', name: 'LOCKER', x: 47.55, z: 4.2,   face: PI },
+    { id: 'H8',  type: 'locker', name: 'LOCKER', x: 30,    z: 27.55, face: -PI / 2 },
+    { id: 'H9',  type: 'locker', name: 'LOCKER', x: 35.55, z: 13.2,  face: PI },
+    { id: 'H10', type: 'locker', name: 'LOCKER', x: 0.45,  z: 25.5,  face: 0 },
+    { id: 'H11', type: 'locker', name: 'LOCKER', x: 47.55, z: 21.2,  face: PI },
+  ],
+
+  // Furniture. Everything is an axis-aligned box: centre x,z, size w (along
+  // X) × d (along Z), height h. Tall props (h >= 1.6) block sight; low props
+  // (h >= 0.7) hide a crouched thief. All are solid unless solid: false.
+  props: [
+    // Entry
+    { k: 'crate', x: 6.4, z: 6.6, w: 1.2, d: 1.2, h: 1.2 },
+    { k: 'crate', x: 5.0, z: 7.3, w: 1.0, d: 0.9, h: 0.9 },
+    // Corridors
+    { k: 'crate', x: 22, z: 3.4, w: 0.9, d: 0.9, h: 0.9 },
+    { k: 'crate', x: 35, z: 0.7, w: 1.2, d: 0.8, h: 1.8 },
+    { k: 'crate', x: 14.5, z: 0.65, w: 1.4, d: 0.7, h: 1.3 },
+    { k: 'crate', x: 11.3, z: 5.4, w: 0.9, d: 1.0, h: 1.8 },
+    { k: 'crate', x: 11.3, z: 15.5, w: 0.9, d: 1.2, h: 1.0 },
+    { k: 'crate', x: 28, z: 24.6, w: 1.2, d: 0.8, h: 1.2 },
+    { k: 'crate', x: 13, z: 27.4, w: 1.2, d: 0.8, h: 1.9 },
+    { k: 'crate', x: 37, z: 21, w: 1.0, d: 1.0, h: 1.0 },
+    { k: 'crate', x: 39.3, z: 13, w: 0.9, d: 1.4, h: 1.9 },
+    // Offices: four cubicle pods (partitions + desks) and filing cabinets
+    { k: 'partition', x: 15.4, z: 8.2, w: 2.8, d: 0.08, h: 1.6 },
+    { k: 'partition', x: 16.8, z: 6.8, w: 0.08, d: 2.8, h: 1.6 },
+    { k: 'desk', x: 15.2, z: 5.0, w: 2.2, d: 0.7, h: 0.75 },
+    { k: 'partition', x: 20.7, z: 8.2, w: 3.0, d: 0.08, h: 1.6 },
+    { k: 'partition', x: 19.2, z: 6.8, w: 0.08, d: 2.8, h: 1.6 },
+    { k: 'desk', x: 20.8, z: 5.0, w: 2.0, d: 0.7, h: 0.75 },
+    { k: 'partition', x: 15.4, z: 10.0, w: 2.8, d: 0.08, h: 1.6 },
+    { k: 'partition', x: 16.8, z: 11.4, w: 0.08, d: 2.8, h: 1.6 },
+    { k: 'desk', x: 15.2, z: 13.3, w: 2.2, d: 0.7, h: 0.75 },
+    { k: 'partition', x: 20.7, z: 10.0, w: 3.0, d: 0.08, h: 1.6 },
+    { k: 'partition', x: 19.2, z: 11.4, w: 0.08, d: 2.8, h: 1.6 },
+    { k: 'cabinet', x: 23.45, z: 9.1, w: 0.7, d: 1.6, h: 1.9 },
+    // Security office
+    { k: 'desk', x: 33, z: 6.5, w: 2.0, d: 0.8, h: 0.75 },
+    { k: 'cabinet', x: 35.5, z: 9.5, w: 0.6, d: 2.0, h: 1.9 },
+    { k: 'cabinet', x: 24.5, z: 9.9, w: 0.6, d: 1.2, h: 1.9 },
+    // Server room: rack maze
+    { k: 'rack', x: 13.6, z: 16.4, w: 2.8, d: 0.8, h: 2.2 },
+    { k: 'rack', x: 19.0, z: 16.4, w: 4.8, d: 0.8, h: 2.2 },
+    { k: 'rack', x: 14.5, z: 21.6, w: 3.8, d: 0.8, h: 2.2 },
+    { k: 'rack', x: 21.5, z: 21.6, w: 3.8, d: 0.8, h: 2.2 },
+    { k: 'rack', x: 18.5, z: 19.0, w: 3.0, d: 0.8, h: 2.2 },
+    { k: 'rack', x: 21.6, z: 19.0, w: 0.8, d: 2.8, h: 2.2 },
+    { k: 'rack', x: 14.8, z: 19.0, w: 0.8, d: 1.2, h: 2.2 },
+    // Storage: shelving rows
+    { k: 'shelf', x: 26.9,  z: 14.9,  w: 4.0,  d: 0.7, h: 2.3 },
+    { k: 'shelf', x: 32.85, z: 14.9,  w: 3.5,  d: 0.7, h: 2.3 },
+    { k: 'shelf', x: 29.5,  z: 17.6,  w: 8.2,  d: 0.7, h: 2.3 },
+    { k: 'shelf', x: 26.95, z: 20.6,  w: 4.1,  d: 0.7, h: 2.3 },
+    { k: 'shelf', x: 32.8,  z: 20.6,  w: 3.6,  d: 0.7, h: 2.3 },
+    { k: 'shelf', x: 30,    z: 23.45, w: 10,   d: 0.6, h: 2.3 },
+    // Vault (outer room + deposit boxes behind the gate)
+    { k: 'crate', x: 42.2, z: 9.0, w: 1.2, d: 1.2, h: 1.4 },
+    { k: 'crate', x: 43.4, z: 17.5, w: 1.2, d: 1.0, h: 2.0 },
+    { k: 'deposit', x: 47.7, z: 14, w: 0.3, d: 6, h: 2.4 },
+    // Loading dock
+    { k: 'crate', x: 43.6, z: 23.0, w: 1.4, d: 1.4, h: 2.0 },
+    { k: 'pallet', x: 43.4, z: 28.4, w: 1.6, d: 1.2, h: 1.2 },
+    { k: 'crate', x: 46.6, z: 29.0, w: 1.2, d: 0.8, h: 1.0 },
+    // Plant room
+    { k: 'boiler', x: 44.6, z: 2.6, w: 1.8, d: 1.8, h: 2.4 },
+    { k: 'boiler', x: 44.6, z: 5.8, w: 1.8, d: 1.8, h: 2.4 },
+    // Locker room
+    { k: 'lockerbank', x: 4.0, z: 8.45, w: 4.0, d: 0.55, h: 1.95 },
+    { k: 'lockerbank', x: 4.2, z: 15.6, w: 0.6, d: 2.8, h: 1.95 },
+    { k: 'bench', x: 4.2, z: 11.2, w: 0.4, d: 2.4, h: 0.45 },
+    // Janitor
+    { k: 'shelf', x: 3.5, z: 18.5, w: 4.0, d: 0.6, h: 2.0 },
+    { k: 'crate', x: 6.8, z: 26.8, w: 1.0, d: 1.0, h: 1.0 },
+    { k: 'cabinet', x: 7.5, z: 24.0, w: 0.6, d: 1.2, h: 1.9 },
   ],
 
   // The two loot items. Each round they spawn together in ONE of the loot
-  // rooms below; that room's door needs a KEYCARD hidden somewhere else.
+  // rooms below. Every door listed in `doors` gets a keycard reader; the card
+  // is hidden somewhere else. side = which side of the door the reader is on
+  // (-1 = west/north, +1 = east/south).
   loot: [
     { id: 'gold', name: 'GOLD BAR',  heavy: true },
     { id: 'docs', name: 'DOCUMENTS', heavy: false },
   ],
   lootRooms: [
-    { room: 'vault',  door: 'D6', gold: [37.5, 0.8, 12.6], docs: [34.0, 0.9, 12.8] },
-    { room: 'server', door: 'D3', gold: [20.2, 0.8, 13.3], docs: [22.0, 0.9, 13.3] },
-    { room: 'sec',    door: 'D2', gold: [15.2, 0.8, 9.5],  docs: [13.0, 0.78, 12.4] },
+    { room: 'vault',   doors: [{ id: 'D11', side: -1 }],                    gold: [46.8, 0.8, 9.6],  docs: [46.8, 0.9, 18.4] },
+    { room: 'server',  doors: [{ id: 'D7', side: -1 }, { id: 'D8', side: 1 }], gold: [23.0, 0.8, 15.0], docs: [13.4, 0.9, 15.0] },
+    { room: 'offices', doors: [{ id: 'D2', side: -1 }, { id: 'D3', side: -1 }], gold: [23.25, 0.8, 6.2], docs: [23.25, 0.9, 12.4] },
   ],
   // Possible keycard spots [x, y(surface height), z]; never in the loot room.
   keySpots: [
-    { room: 'corrA',  at: [22.5, 0.9, 2.9] },
-    { room: 'corrB',  at: [26.2, 0.0, 5.5] },
-    { room: 'vent',   at: [26.0, 1.2, 13.0] },
-    { room: 'sec',    at: [10.8, 0.78, 12.7] },
-    { room: 'server', at: [16.7, 0.0, 7.0] },
-    { room: 'vault',  at: [38.8, 1.4, 9.0] },
+    { room: 'entry',   at: [6.4, 1.2, 6.6] },
+    { room: 'corrN',   at: [22, 0.9, 3.4] },
+    { room: 'corrW',   at: [10.8, 0, 22.6] },
+    { room: 'corrE',   at: [37, 1.0, 21] },
+    { room: 'corrS',   at: [28, 1.2, 24.6] },
+    { room: 'sec',     at: [33, 0.75, 6.5] },
+    { room: 'storage', at: [27, 1.04, 14.6] },
+    { room: 'plant',   at: [47.2, 0, 1.0] },
+    { room: 'lockers', at: [4.2, 0.45, 11.2] },
+    { room: 'janitor', at: [1.8, 0.59, 18.7] },
+    { room: 'dock',    at: [43.4, 1.2, 28.4] },
+    { room: 'offices', at: [15.2, 0.75, 5.0] },
+    { room: 'server',  at: [16, 0, 23.2] },
+    { room: 'vault',   at: [42.2, 1.4, 9.0] },
   ],
 
-  spawn: { x: 2.4, z: 2.4, yaw: -1.85 }, // facing the entry door (east)
-  extraction: { x0: 0.6, z0: 0.6, x1: 3.6, z1: 3.6 },
+  // Noise you can't control. Each round 3 glass patches and 2 loose floor
+  // panels are picked from these. Glass glints in night vision.
+  debris: [
+    { id: 'G1', x: 29,   z: 2.4,  r: 0.9 }, { id: 'G2', x: 10,   z: 20,   r: 0.9 },
+    { id: 'G3', x: 21,   z: 26,   r: 0.9 }, { id: 'G4', x: 38,   z: 7,    r: 0.9 },
+    { id: 'G5', x: 30,   z: 19.1, r: 0.8 }, { id: 'G6', x: 42.2, z: 4.4,  r: 0.8 },
+    { id: 'G7', x: 42.5, z: 27.2, r: 0.9 }, { id: 'G8', x: 18,   z: 9.1,  r: 0.8 },
+  ],
+  panels: [
+    { id: 'P1', x: 13,   z: 2 },    { id: 'P2', x: 10,   z: 8 },    { id: 'P3', x: 34, z: 26 },
+    { id: 'P4', x: 38,   z: 17.5 }, { id: 'P5', x: 42,   z: 14 },   { id: 'P6', x: 18.5, z: 20.3 },
+    { id: 'P7', x: 45.5, z: 21.6 },
+  ],
 };
 
 // Handy lookups
 export const roomById = Object.fromEntries(layout.rooms.map(r => [r.id, r]));
 export const doorById = Object.fromEntries(layout.doors.map(d => [d.id, d]));
 export const hideById = Object.fromEntries(layout.hides.map(h => [h.id, h]));
+export const entranceById = Object.fromEntries(layout.entrances.map(e => [e.id, e]));
+export const sensorById = Object.fromEntries(layout.sensors.map(s => [s.id, s]));
 
-/** Host: roll this round's loot room + keycard spot. */
+const pick = a => a[(Math.random() * a.length) | 0];
+const sample = (a, n) => a.slice().sort(() => Math.random() - 0.5).slice(0, n);
+
+/** Host: roll this round's loot room, keycard, entrances and floor hazards. */
 export function rollRoundSetup() {
-  const L = layout.lootRooms[(Math.random() * layout.lootRooms.length) | 0];
-  const spots = layout.keySpots.filter(k => k.room !== L.room);
-  const key = spots[(Math.random() * spots.length) | 0];
-  return { lootRoom: L.room, door: L.door, gold: L.gold, docs: L.docs, key: key.at, keyRoom: key.room };
+  const L = pick(layout.lootRooms);
+  const key = pick(layout.keySpots.filter(k => k.room !== L.room));
+  return {
+    lootRoom: L.room, doors: L.doors.map(d => d.id), gold: L.gold, docs: L.docs,
+    key: key.at, keyRoom: key.room,
+    entrances: ['main', pick(['dock', 'vent'])],
+    debris: sample(layout.debris, 3).map(d => d.id),
+    panels: sample(layout.panels, 2).map(p => p.id),
+  };
 }
 
 /** Which room contains point (x,z)? Returns the room object or null. */
@@ -159,6 +333,47 @@ export function roomAt(x, z) {
     if (x >= r.x0 && x <= r.x1 && z >= r.z0 && z <= r.z1) return r;
   }
   return null;
+}
+
+/** Inside (or at the mouth of) a crawl space: crouch only, no guard. */
+export function crawlAt(x, z, margin = 0.5) {
+  for (const r of layout.rooms) {
+    if (r.crawl && x >= r.x0 - margin && x <= r.x1 + margin && z >= r.z0 - margin && z <= r.z1 + margin) return r;
+  }
+  return null;
+}
+
+/** Is (x,z) inside the exit zone of one of the open entrances? Returns it. */
+export function exitAt(x, z, openIds) {
+  for (const id of openIds || []) {
+    const e = entranceById[id], ex = e?.exit;
+    if (ex && x > ex.x0 && x < ex.x1 && z > ex.z0 && z < ex.z1) return e;
+  }
+  return null;
+}
+
+/** Doors of a room. */
+export const doorsOf = id => layout.doors.filter(d => d.rooms.includes(id));
+
+/** Can a thief be "sealed" in this room (all doors locked, no other way out)? */
+export function sealable(room) {
+  if (!room || room.corridor || room.crawl || room.id === 'entry') return false;
+  const hasOpening = layout.openings.some(o => {
+    const onEdge = o.axis === 'x' ? (o.at === room.z0 || o.at === room.z1) && o.from < room.x1 && o.to > room.x0
+      : (o.at === room.x0 || o.at === room.x1) && o.from < room.z1 && o.to > room.z0;
+    return onEdge;
+  });
+  return !hasOpening && doorsOf(room.id).length > 0;
+}
+
+/**
+ * Prep: can this door be REINFORCED (locked, unpickable)? Never the vault
+ * gate, and never the only door of a room (that would wall it off).
+ */
+export function canReinforce(id) {
+  const d = doorById[id];
+  if (!d || d.bars) return false;
+  return d.rooms.every(r => roomById[r].corridor || doorsOf(r).length > 1);
 }
 
 // -----------------------------------------------------------------------------
@@ -230,20 +445,57 @@ export function resolveCircle(pos, r, colliders) {
 }
 
 // -----------------------------------------------------------------------------
-// Wall segments with the door gaps cut out (pure data, used by the 3D builder,
-// the blueprint renderer and the camera line-of-sight test).
-// Returns [{x0,z0,x1,z1}] centre-line segments.
+// Wall generation. Every room edge becomes a wall line; shared edges merge.
+// Openings are removed, then door gaps are cut. Returns centre-line segments
+// [{x0,z0,x1,z1, lintel?}] (lintel pieces are the low wall above an opening).
 // -----------------------------------------------------------------------------
-let _segCache = null;
-export function wallSegments() {
-  if (_segCache) return _segCache.slice();
+const EPS = 1e-6;
+function mergeIntervals(list) {
+  list.sort((a, b) => a[0] - b[0]);
+  const out = [];
+  for (const [a, b] of list) {
+    if (out.length && a <= out[out.length - 1][1] + EPS) out[out.length - 1][1] = Math.max(out[out.length - 1][1], b);
+    else out.push([a, b]);
+  }
+  return out;
+}
+function subtract(intervals, cut) {
+  const out = [];
+  for (const [a, b] of intervals) {
+    if (cut[1] <= a || cut[0] >= b) { out.push([a, b]); continue; }
+    if (cut[0] > a) out.push([a, cut[0]]);
+    if (cut[1] < b) out.push([cut[1], b]);
+  }
+  return out;
+}
+
+/** Wall lines (before door cuts): [{axis, at, from, to}] */
+function wallLines() {
+  const lines = new Map();
+  const add = (axis, at, from, to) => {
+    const key = axis + ':' + at;
+    if (!lines.has(key)) lines.set(key, { axis, at, spans: [] });
+    lines.get(key).spans.push([from, to]);
+  };
+  for (const r of layout.rooms) {
+    add('x', r.z0, r.x0, r.x1); add('x', r.z1, r.x0, r.x1);
+    add('z', r.x0, r.z0, r.z1); add('z', r.x1, r.z0, r.z1);
+  }
+  const out = [];
+  for (const L of lines.values()) {
+    let spans = mergeIntervals(L.spans);
+    for (const o of layout.openings) if (o.axis === L.axis && Math.abs(o.at - L.at) < EPS) spans = subtract(spans, [o.from, o.to]);
+    for (const [a, b] of spans) out.push({ axis: L.axis, at: L.at, from: a, to: b });
+  }
+  return out;
+}
+
+function cutDoors(lines, bars) {
   const out = [];
   const gap = DOOR_W / 2 + 0.05;
-  for (const w of layout.walls) {
-    // Door positions along this wall line.
+  for (const w of lines) {
     const cuts = layout.doors
-      .filter(d => d.axis === (w.axis === 'x' ? 'x' : 'z') &&
-        Math.abs((w.axis === 'x' ? d.z : d.x) - w.at) < 0.01)
+      .filter(d => !!d.bars === !!bars && d.axis === w.axis && Math.abs((w.axis === 'x' ? d.z : d.x) - w.at) < 0.01)
       .map(d => (w.axis === 'x' ? d.x : d.z))
       .filter(p => p > w.from && p < w.to)
       .sort((a, b) => a - b);
@@ -253,30 +505,52 @@ export function wallSegments() {
     pieces.push([start, w.to]);
     for (const [a, b] of pieces) {
       if (b - a < 0.01) continue;
-      out.push(w.axis === 'x'
-        ? { x0: a, z0: w.at, x1: b, z1: w.at }
-        : { x0: w.at, z0: a, x1: w.at, z1: b });
+      out.push(w.axis === 'x' ? { x0: a, z0: w.at, x1: b, z1: w.at } : { x0: w.at, z0: a, x1: w.at, z1: b });
     }
   }
-  _segCache = out;
-  return out.slice();
+  return out;
 }
 
-/** Does the 2D segment A->B cross any wall (or closed door)? */
+let _segCache = null, _barCache = null;
+/** Solid wall segments (door gaps and openings cut out). */
+export function wallSegments() {
+  if (!_segCache) _segCache = cutDoors(wallLines(), false);
+  return _segCache.slice();
+}
+/** See-through bar walls (the vault cage), gate gap cut out. */
+export function barSegments() {
+  if (!_barCache) _barCache = cutDoors(layout.bars, true);
+  return _barCache.slice();
+}
+
+/** Does the 2D segment A->B cross any wall (or closed solid door)? */
 export function segmentBlocked(ax, az, bx, bz, doorAngles = {}) {
-  const segs = wallSegments();
-  // Closed-ish doors also block sight.
-  for (const d of layout.doors) {
-    if ((doorAngles[d.id] || 0) < 20) {
-      segs.push(d.axis === 'x'
-        ? { x0: d.x - DOOR_W / 2, z0: d.z, x1: d.x + DOOR_W / 2, z1: d.z }
-        : { x0: d.x, z0: d.z - DOOR_W / 2, x1: d.x, z1: d.z + DOOR_W / 2 });
-    }
+  for (const s of wallSegments()) {
+    if (segIntersect(ax, az, bx, bz, s.x0, s.z0, s.x1, s.z1)) return true;
   }
-  for (const s of segs) {
+  // Closed-ish doors also block sight (the barred gate doesn't).
+  for (const d of layout.doors) {
+    if (d.bars || (doorAngles[d.id] || 0) >= 20) continue;
+    const s = d.axis === 'x'
+      ? { x0: d.x - DOOR_W / 2, z0: d.z, x1: d.x + DOOR_W / 2, z1: d.z }
+      : { x0: d.x, z0: d.z - DOOR_W / 2, x1: d.x, z1: d.z + DOOR_W / 2 };
     if (segIntersect(ax, az, bx, bz, s.x0, s.z0, s.x1, s.z1)) return true;
   }
   return false;
+}
+
+/** Furniture between A and B? Tall props always; low ones if `crouched`. */
+export function coverBlocked(ax, az, bx, bz, crouched = false) {
+  for (const p of layout.props) {
+    if (p.h < 0.7 || (p.h < 1.6 && !crouched)) continue;
+    if (segBox(ax, az, bx, bz, p.x - p.w / 2, p.z - p.d / 2, p.x + p.w / 2, p.z + p.d / 2)) return true;
+  }
+  return false;
+}
+
+/** Full line of sight test used by cameras and the guard. */
+export function losBlocked(ax, az, bx, bz, doorAngles = {}, crouched = false) {
+  return segmentBlocked(ax, az, bx, bz, doorAngles) || coverBlocked(ax, az, bx, bz, crouched);
 }
 
 /** Distance from (x,z) along (dx,dz) to the nearest wall face (max `max`). */
@@ -297,7 +571,7 @@ export function rayToWall(x, z, dx, dz, max = 8) {
 /** Tripwire across the narrow way at (x,z): returns {x0,z0,x1,z1} or null. */
 export function tripwireAt(x, z) {
   const room = roomAt(x, z);
-  if (!room || room.id === 'entry') return null;
+  if (!room || room.id === 'entry' || room.crawl) return null;
   const ex = rayToWall(x, z, 1, 0) + rayToWall(x, z, -1, 0);
   const ez = rayToWall(x, z, 0, 1) + rayToWall(x, z, 0, -1);
   // Stretch across whichever direction is narrower (corridor width, doorway…)
@@ -315,6 +589,21 @@ function segIntersect(ax, ay, bx, by, cx, cy, dx, dy) {
   return t > 0 && t < 1 && u >= 0 && u <= 1;
 }
 
+/** Segment A->B vs axis-aligned box (slab test, endpoints inside don't count). */
+function segBox(ax, az, bx, bz, x0, z0, x1, z1) {
+  const inside = (x, z) => x > x0 && x < x1 && z > z0 && z < z1;
+  if (inside(ax, az) || inside(bx, bz)) return false;
+  let t0 = 0, t1 = 1;
+  const dx = bx - ax, dz = bz - az;
+  for (const [p, q] of [[-dx, ax - x0], [dx, x1 - ax], [-dz, az - z0], [dz, z1 - az]]) {
+    if (Math.abs(p) < 1e-9) { if (q < 0) return false; continue; }
+    const r = q / p;
+    if (p < 0) { if (r > t1) return false; if (r > t0) t0 = r; }
+    else { if (r < t0) return false; if (r < t1) t1 = r; }
+  }
+  return t0 < t1;
+}
+
 // -----------------------------------------------------------------------------
 // Procedural textures (canvas noise — no image files).
 // -----------------------------------------------------------------------------
@@ -323,16 +612,17 @@ function makeConcreteTexture(size = 256, opts = {}) {
   c.width = c.height = size;
   const g = c.getContext('2d');
   const base = opts.base ?? 92;
+  const tint = opts.tint || [1, 1, 1];
   // 1) Per-pixel noise
   const img = g.createImageData(size, size);
   for (let i = 0; i < size * size; i++) {
-    const n = base + (Math.random() - 0.5) * 40;
-    img.data[i * 4] = img.data[i * 4 + 1] = img.data[i * 4 + 2] = n;
+    const n = base + (Math.random() - 0.5) * (opts.noise ?? 40);
+    img.data[i * 4] = n * tint[0]; img.data[i * 4 + 1] = n * tint[1]; img.data[i * 4 + 2] = n * tint[2];
     img.data[i * 4 + 3] = 255;
   }
   g.putImageData(img, 0, 0);
   // 2) Soft blotches / stains
-  for (let i = 0; i < 40; i++) {
+  for (let i = 0; i < (opts.blotches ?? 40); i++) {
     const x = Math.random() * size, y = Math.random() * size, r = 8 + Math.random() * 40;
     const grad = g.createRadialGradient(x, y, 0, x, y, r);
     const dark = Math.random() < 0.7;
@@ -350,12 +640,17 @@ function makeConcreteTexture(size = 256, opts = {}) {
     }
   }
   // 4) Panel lines
-  g.strokeStyle = 'rgba(0,0,0,0.55)';
-  g.lineWidth = 2;
+  g.strokeStyle = opts.lineColor || 'rgba(0,0,0,0.55)';
+  g.lineWidth = opts.lineWidth ?? 2;
   const step = opts.panel ?? size / 2;
   for (let p = 0; p <= size; p += step) {
     g.beginPath(); g.moveTo(p, 0); g.lineTo(p, size); g.stroke();
     if (opts.grid) { g.beginPath(); g.moveTo(0, p); g.lineTo(size, p); g.stroke(); }
+  }
+  // 5) Diamond tread (metal floors)
+  if (opts.tread) {
+    g.fillStyle = 'rgba(255,255,255,0.10)';
+    for (let y = 0; y < size; y += 16) for (let x = (y / 16) % 2 ? 8 : 0; x < size; x += 16) g.fillRect(x, y, 6, 2);
   }
   const tex = new THREE.CanvasTexture(c);
   tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
@@ -386,7 +681,7 @@ function tiledBox(w, h, d, tile) {
 // -----------------------------------------------------------------------------
 // buildWorld(scene, { shadows }) — creates everything and returns a handle:
 //   colliders, doors{id:{group,mesh,angle,...}}, setDoorAngle(id,deg),
-//   setLight(id,on), update(dt,time), loot{id:mesh}, cameraMeshes, alarmLight
+//   setLight(id,on), update(dt,time), loot{id:mesh}, cameraMeshes, alarm…
 // -----------------------------------------------------------------------------
 export function buildWorld(scene, { shadows = true } = {}) {
   const colliders = [];
@@ -403,6 +698,15 @@ export function buildWorld(scene, { shadows = true } = {}) {
   const darkMetal = new THREE.MeshStandardMaterial({ color: 0x23272a, roughness: 0.6, metalness: 0.5 });
   const crateMat = new THREE.MeshStandardMaterial({ color: 0x6b5a40, roughness: 0.95 });
   const doorMat = new THREE.MeshStandardMaterial({ color: 0x4c5458, roughness: 0.55, metalness: 0.4 });
+  const fabricMat = new THREE.MeshStandardMaterial({ color: 0x4a5560, roughness: 1 });
+  const woodMat = new THREE.MeshStandardMaterial({ color: 0x5a4632, roughness: 0.8 });
+  const lockerMat = new THREE.MeshStandardMaterial({ color: 0x3d4a4f, roughness: 0.6, metalness: 0.5 });
+  // Floors that make each room readable at a glance
+  const floorMats = {
+    tile: new THREE.MeshStandardMaterial({ map: makeConcreteTexture(256, { base: 120, drips: false, panel: 32, grid: true, noise: 18, blotches: 10 }), roughness: 0.6 }),
+    metal: new THREE.MeshStandardMaterial({ map: makeConcreteTexture(256, { base: 60, drips: false, panel: 64, grid: true, tread: true, tint: [0.95, 1, 1.08] }), roughness: 0.45, metalness: 0.5 }),
+    carpet: new THREE.MeshStandardMaterial({ map: makeConcreteTexture(256, { base: 55, drips: false, panel: 256, noise: 60, blotches: 15, tint: [0.75, 0.85, 1.1] }), roughness: 1 }),
+  };
 
   const cast = (m, castS = true, recv = true) => {
     m.castShadow = castS && shadows; m.receiveShadow = recv && shadows; return m;
@@ -421,6 +725,18 @@ export function buildWorld(scene, { shadows = true } = {}) {
   ceil.rotation.x = Math.PI / 2;
   ceil.position.set((x0 + x1) / 2, WALL_H, (z0 + z1) / 2);
   scene.add(ceil);
+  for (const r of layout.rooms) {
+    const m = floorMats[r.floor];
+    if (!m) continue;
+    const w = r.x1 - r.x0, d = r.z1 - r.z0;
+    const g = new THREE.PlaneGeometry(w, d);
+    const uv = g.attributes.uv;
+    for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) * w / 4, uv.getY(i) * d / 4);
+    const p = cast(new THREE.Mesh(g, m), false, true);
+    p.rotation.x = -Math.PI / 2;
+    p.position.set((r.x0 + r.x1) / 2, 0.004, (r.z0 + r.z1) / 2);
+    scene.add(p);
+  }
 
   // ---- Walls ----
   for (const s of wallSegments()) {
@@ -432,39 +748,101 @@ export function buildWorld(scene, { shadows = true } = {}) {
     scene.add(mesh);
     colliders.push(makeBoxCollider(mesh.position.x, mesh.position.z, sx / 2, sz / 2));
   }
+  // Lintels above openings (the duct mouth is crawl height)
+  for (const o of layout.openings) {
+    if (!o.lintel) continue;
+    const len = o.to - o.from, h = WALL_H - o.lintel;
+    const m = cast(new THREE.Mesh(tiledBox(o.axis === 'x' ? len : WALL_T, h, o.axis === 'x' ? WALL_T : len, 3), wallMat));
+    m.position.set(o.axis === 'x' ? (o.from + o.to) / 2 : o.at, o.lintel + h / 2, o.axis === 'x' ? o.at : (o.from + o.to) / 2);
+    scene.add(m);
+  }
+  // Steel-bar walls (the vault cage): solid, but you can see through them
+  const barGeo = new THREE.CylinderGeometry(0.025, 0.025, WALL_H, 6);
+  for (const s of barSegments()) {
+    const horiz = s.z0 === s.z1, len = horiz ? s.x1 - s.x0 : s.z1 - s.z0;
+    const n = Math.max(2, Math.round(len / 0.16));
+    const bars = new THREE.InstancedMesh(barGeo, metalMat, n + 1);
+    const tmp = new THREE.Object3D();
+    for (let i = 0; i <= n; i++) {
+      const t = i / n;
+      tmp.position.set(s.x0 + (s.x1 - s.x0) * t, WALL_H / 2, s.z0 + (s.z1 - s.z0) * t);
+      tmp.updateMatrix(); bars.setMatrixAt(i, tmp.matrix);
+    }
+    scene.add(bars);
+    for (const y of [0.05, 1.1, WALL_H - 0.05]) {
+      const rail = new THREE.Mesh(new THREE.BoxGeometry(horiz ? len : 0.06, 0.06, horiz ? 0.06 : len), darkMetal);
+      rail.position.set((s.x0 + s.x1) / 2, y, (s.z0 + s.z1) / 2); scene.add(rail);
+    }
+    colliders.push(makeBoxCollider((s.x0 + s.x1) / 2, (s.z0 + s.z1) / 2, horiz ? len / 2 : 0.06, horiz ? 0.06 : len / 2));
+  }
 
   // ---- Doors (hinged boxes) + lintels above them ----
   const doorGeo = new THREE.BoxGeometry(DOOR_W, DOOR_H, 0.08);
   doorGeo.translate(DOOR_W / 2, DOOR_H / 2, 0); // pivot at the hinge edge
   const handleGeo = new THREE.BoxGeometry(0.04, 0.04, 0.22);
   const plateGeo = new THREE.BoxGeometry(0.5, 0.3, 0.1);
+  const ghostMat = new THREE.MeshBasicMaterial({ visible: false });
+  const ventGeo = new THREE.BoxGeometry(0.6, 0.2, 0.1);
   for (const d of layout.doors) {
     const lintelLen = DOOR_W + 0.2;
-    const lintel = cast(new THREE.Mesh(
-      tiledBox(d.axis === 'x' ? lintelLen : WALL_T, WALL_H - DOOR_H, d.axis === 'x' ? WALL_T : lintelLen, 3), wallMat));
-    lintel.position.set(d.x, DOOR_H + (WALL_H - DOOR_H) / 2, d.z);
-    scene.add(lintel);
+    if (d.bars) {
+      const top = new THREE.Mesh(new THREE.BoxGeometry(d.axis === 'x' ? lintelLen : 0.1, WALL_H - DOOR_H, d.axis === 'x' ? 0.1 : lintelLen), darkMetal);
+      top.position.set(d.x, DOOR_H + (WALL_H - DOOR_H) / 2, d.z); scene.add(top);
+    } else {
+      const lintel = cast(new THREE.Mesh(
+        tiledBox(d.axis === 'x' ? lintelLen : WALL_T, WALL_H - DOOR_H, d.axis === 'x' ? WALL_T : lintelLen, 3), wallMat));
+      lintel.position.set(d.x, DOOR_H + (WALL_H - DOOR_H) / 2, d.z);
+      scene.add(lintel);
+      // Transom vent grille above the door (the scout drone's way through)
+      const vent = new THREE.Mesh(ventGeo, darkMetal);
+      vent.position.set(d.x, DOOR_H + 0.35, d.z);
+      vent.scale.z = WALL_T / 0.1 + 0.05;
+      if (d.axis === 'z') vent.rotation.y = Math.PI / 2;
+      scene.add(vent);
+    }
 
     const group = new THREE.Group();
     const h = doorHinge(d);
     group.position.set(h.x, 0, h.z);
-    const mesh = cast(new THREE.Mesh(doorGeo, doorMat));
+    let mesh;
+    if (d.bars) {
+      // Barred gate: an invisible box for clicking, steel rods to look at
+      mesh = new THREE.Mesh(doorGeo, ghostMat);
+      group.add(mesh);
+      for (let i = 1; i < 10; i++) {
+        const rod = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.022, DOOR_H, 6), metalMat);
+        rod.position.set(i * DOOR_W / 10, DOOR_H / 2, 0); group.add(rod);
+      }
+      for (const y of [0.08, 1.1, DOOR_H - 0.05]) {
+        const rail = new THREE.Mesh(new THREE.BoxGeometry(DOOR_W, 0.07, 0.07), darkMetal);
+        rail.position.set(DOOR_W / 2, y, 0); group.add(rail);
+      }
+    } else {
+      mesh = cast(new THREE.Mesh(doorGeo, doorMat));
+      group.add(mesh);
+      // Little details: kick plate so the door reads as a door.
+      const plate = new THREE.Mesh(plateGeo, darkMetal);
+      plate.position.set(DOOR_W * 0.7, 0.2, 0); group.add(plate);
+    }
     mesh.userData.doorId = d.id;
-    group.add(mesh);
-    // Little details: kick plate and a handle so the door reads as a door.
-    const plate = new THREE.Mesh(plateGeo, darkMetal);
-    plate.position.set(DOOR_W * 0.7, 0.2, 0); group.add(plate);
     const handle = new THREE.Mesh(handleGeo, metalMat);
     handle.position.set(DOOR_W - 0.18, 1.0, 0); handle.userData.doorId = d.id; group.add(handle);
     // Lock LED (red when locked, green otherwise) on both faces.
     const ledMat = new THREE.MeshBasicMaterial({ color: 0x00ff44 });
     const led = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.05, 0.1), ledMat);
     led.position.set(DOOR_W - 0.18, 1.25, 0); group.add(led);
+    // Reinforcement (steel cross-bars), shown when the Overseer reinforces it
+    const reinf = new THREE.Group();
+    for (const [y, rz] of [[0.6, 0], [1.8, 0], [1.2, 0.98]]) {
+      const bar = new THREE.Mesh(new THREE.BoxGeometry(DOOR_W * (rz ? 1.2 : 0.96), 0.12, 0.16), metalMat);
+      bar.position.set(DOOR_W / 2, y, 0); bar.rotation.z = rz; reinf.add(bar);
+    }
+    reinf.visible = false; group.add(reinf);
     scene.add(group);
 
     const collider = { cx: 0, cz: 0, hx: DOOR_W / 2, hz: 0.06, ux: 1, uz: 0, doorId: d.id };
     colliders.push(collider);
-    const door = { def: d, group, mesh, collider, angle: 0, locked: false, ledMat };
+    const door = { def: d, group, mesh, collider, angle: 0, locked: false, reinforced: false, ledMat, reinf };
     world.doors[d.id] = door;
     world.doorMeshes.push(mesh, handle);
   }
@@ -487,16 +865,23 @@ export function buildWorld(scene, { shadows = true } = {}) {
     door.locked = locked;
     door.ledMat.color.set(locked ? 0xff1a1a : 0x00ff44);
   };
+  world.setDoorReinforced = (id, on) => {
+    const door = world.doors[id];
+    if (!door) return;
+    door.reinforced = on;
+    door.reinf.visible = on;
+  };
   for (const id in world.doors) world.setDoorAngle(id, 0);
 
   // ---- Room lights (PointLights, no shadows) ----
   const lampGeo = new THREE.BoxGeometry(0.9, 0.06, 0.25);
   for (const L of layout.lights) {
-    const light = new THREE.PointLight(0xfff1dc, 3.5, 11, 2);
+    const color = L.color ?? 0xfff1dc;
+    const light = new THREE.PointLight(color, 3.5, 11, 2);
     light.position.set(L.x, WALL_H - 0.35, L.z);
     light.castShadow = false;
     scene.add(light);
-    const lampMat = new THREE.MeshStandardMaterial({ color: 0x222222, emissive: 0xfff1dc, emissiveIntensity: 2 });
+    const lampMat = new THREE.MeshStandardMaterial({ color: 0x222222, emissive: color, emissiveIntensity: 2 });
     const lamp = new THREE.Mesh(lampGeo, lampMat);
     lamp.position.set(L.x, WALL_H - 0.04, L.z);
     scene.add(lamp);
@@ -511,15 +896,17 @@ export function buildWorld(scene, { shadows = true } = {}) {
     l.fade = { t: 0, from: l.level, to: on ? 1 : 0, dur: on ? 0.25 : 0.4 };
   };
 
-  // ---- Alarm beacon (red, flashes during the alarm trap) ----
-  const alarmLight = new THREE.PointLight(0xff2020, 0, 14, 2);
-  alarmLight.position.set(layout.alarm.x, WALL_H - 0.4, layout.alarm.z + 0.4);
-  scene.add(alarmLight);
+  // ---- Alarm beacons (red, flash during the alarm trap) ----
   const beaconMat = new THREE.MeshStandardMaterial({ color: 0x400000, emissive: 0xff0000, emissiveIntensity: 0.1 });
-  const beacon = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.12, 0.2, 12), beaconMat);
-  beacon.position.copy(alarmLight.position).add(new THREE.Vector3(0, 0.15, -0.1));
-  scene.add(beacon);
-  world.alarm = { light: alarmLight, mat: beaconMat, active: 0 };
+  const alarmLights = layout.alarms.map(a => {
+    const l = new THREE.PointLight(0xff2020, 0, 14, 2);
+    l.position.set(a.x, WALL_H - 0.4, a.z + (a.z < 10 ? 0.4 : -0.4));
+    scene.add(l);
+    const beacon = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.12, 0.2, 12), beaconMat);
+    beacon.position.set(a.x, WALL_H - 0.25, a.z); scene.add(beacon);
+    return l;
+  });
+  world.alarm = { lights: alarmLights, mat: beaconMat, active: 0 };
 
   // ---- Security cameras (wall boxes with a blinking red LED) ----
   const camBodyGeo = new THREE.BoxGeometry(0.18, 0.16, 0.4);
@@ -534,7 +921,7 @@ export function buildWorld(scene, { shadows = true } = {}) {
     g.rotation.order = 'YXZ';
     g.rotation.y = Math.PI / 2 - c.yaw; // turn the group's +Z to point along yaw
     g.rotation.x = 0.35; // tilted down
-    const body = new THREE.Mesh(camBodyGeo, darkMetal); g.add(body);
+    const body = new THREE.Mesh(camBodyGeo, darkMetal); body.userData.camId = c.id; g.add(body);
     const lens = new THREE.Mesh(camLensGeo, metalMat);
     lens.rotation.x = Math.PI / 2; lens.position.z = 0.22; g.add(lens);
     const led = new THREE.Mesh(new THREE.SphereGeometry(0.02, 6, 6), camLedMat);
@@ -549,12 +936,21 @@ export function buildWorld(scene, { shadows = true } = {}) {
 
   // ---- Sensors (small ceiling domes) ----
   const sensorGeo = new THREE.SphereGeometry(0.12, 10, 6, 0, Math.PI * 2, 0, Math.PI / 2);
+  world.sensorMeshes = {};
   for (const s of layout.sensors) {
-    const m = new THREE.Mesh(sensorGeo, darkMetal);
+    const m = new THREE.Mesh(sensorGeo, s.mobile ? metalMat : darkMetal);
     m.rotation.x = Math.PI;
     m.position.set(s.x, WALL_H, s.z);
+    m.visible = !s.mobile;
     scene.add(m);
+    world.sensorMeshes[s.id] = m;
   }
+  /** Move / show a sensor (the Overseer's mobile sensor). */
+  world.setSensor = (id, x, z, on = true) => {
+    const m = world.sensorMeshes[id];
+    if (!m) return;
+    m.position.set(x, WALL_H, z); m.visible = on;
+  };
 
   // ---- Gas vents (ceiling grilles, one per gas-able room) ----
   const ventFrameGeo = new THREE.BoxGeometry(1.2, 0.1, 1.2), slatGeo = new THREE.BoxGeometry(1.1, 0.04, 0.05);
@@ -588,27 +984,7 @@ export function buildWorld(scene, { shadows = true } = {}) {
     m.material.opacity = level * 0.22;
   };
 
-  // ---- Hiding spots: lockers (with vent slits) and the desk ----
-  const lockerMat = new THREE.MeshStandardMaterial({ color: 0x3d4a4f, roughness: 0.6, metalness: 0.5 });
-  const slitGeo = new THREE.BoxGeometry(0.36, 0.018, 0.02);
-  for (const h of layout.hides) {
-    if (h.type !== 'locker') continue;
-    const g = new THREE.Group();
-    const body = cast(new THREE.Mesh(new THREE.BoxGeometry(0.6, 1.95, 0.55), lockerMat));
-    body.position.y = 0.975; g.add(body);
-    for (let i = 0; i < 5; i++) { // dark slits on the door
-      const sl = new THREE.Mesh(slitGeo, darkMetal);
-      sl.position.set(0, 1.45 + i * 0.05, 0.28); g.add(sl);
-    }
-    const handle = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.12, 0.03), metalMat);
-    handle.position.set(0.22, 1.0, 0.29); g.add(handle);
-    g.position.set(h.x, 0, h.z);
-    g.rotation.y = Math.PI / 2 - h.face; // door (+Z) faces out
-    scene.add(g);
-    colliders.push(makeBoxCollider(h.x, h.z, 0.32, 0.32));
-  }
-
-  // ---- Dressing (reuses a few shared geometries) ----
+  // ---- Shared box helper ----
   const unitBox = new THREE.BoxGeometry(1, 1, 1);
   const addBox = (mat, x, y, z, sx, sy, sz, solid = true, rotY = 0) => {
     const m = cast(new THREE.Mesh(unitBox, mat));
@@ -619,23 +995,23 @@ export function buildWorld(scene, { shadows = true } = {}) {
     if (solid) colliders.push(makeBoxCollider(x, z, sx / 2 + 0.02, sz / 2 + 0.02));
     return m;
   };
-  // Crates
-  addBox(crateMat, 6.6, 0, 1.3, 1.2, 1.2, 1.2);
-  addBox(crateMat, 6.8, 1.2, 1.4, 0.8, 0.8, 0.8, false);
-  addBox(crateMat, 1.2, 0, 7.0, 1.4, 1.0, 1.0);
-  addBox(crateMat, 26.0, 0, 13.0, 1.2, 1.2, 1.2);
-  addBox(crateMat, 30.5, 0, 7.2, 1.0, 1.0, 1.0);
-  addBox(crateMat, 38.8, 0, 9.0, 1.2, 1.4, 1.6);
-  addBox(crateMat, 22.5, 0, 2.9, 0.9, 0.9, 0.9);
-  // Plinths in EVERY possible loot room (so the empty ones don't give it away)
-  for (const L of layout.lootRooms) {
-    addBox(darkMetal, L.gold[0], 0, L.gold[2], 1.0, L.gold[1], 0.8);
-    if (L.room !== 'sec') addBox(darkMetal, L.docs[0], 0, L.docs[2], 1.4, L.docs[1], 0.8);
-  }
-  // Security office: desk (a real table you can hide under) + monitor + chair
-  addBox(darkMetal, 12, 0.72, 12.6, 3.0, 0.06, 1.0, false);
-  for (const [lx, lz] of [[10.6, 12.2], [13.4, 12.2], [10.6, 13.0], [13.4, 13.0]]) addBox(darkMetal, lx, 0, lz, 0.06, 0.72, 0.06, false);
-  colliders.push(makeBoxCollider(12, 12.6, 1.52, 0.52));
+
+  // ---- Hiding spots: lockers (with vent slits) and desks ----
+  const slitGeo = new THREE.BoxGeometry(0.36, 0.018, 0.02);
+  const buildLocker = (x, z, face) => {
+    const g = new THREE.Group();
+    const body = cast(new THREE.Mesh(new THREE.BoxGeometry(0.6, 1.95, 0.55), lockerMat));
+    body.position.y = 0.975; g.add(body);
+    for (let i = 0; i < 5; i++) { // dark slits on the door
+      const sl = new THREE.Mesh(slitGeo, darkMetal);
+      sl.position.set(0, 1.45 + i * 0.05, 0.28); g.add(sl);
+    }
+    const handle = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.12, 0.03), metalMat);
+    handle.position.set(0.22, 1.0, 0.29); g.add(handle);
+    g.position.set(x, 0, z);
+    g.rotation.y = Math.PI / 2 - face; // door (+Z) faces out
+    scene.add(g);
+  };
   const screenTex = (() => {
     const c = document.createElement('canvas'); c.width = 64; c.height = 48;
     const g = c.getContext('2d'); g.fillStyle = '#031'; g.fillRect(0, 0, 64, 48);
@@ -643,53 +1019,263 @@ export function buildWorld(scene, { shadows = true } = {}) {
     const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t;
   })();
   const monitorMat = new THREE.MeshStandardMaterial({ color: 0x000000, emissive: 0xffffff, emissiveMap: screenTex, emissiveIntensity: 0.8 });
-  addBox(darkMetal, 12, 0.78, 12.9, 0.9, 0.6, 0.12, false);
-  const screen = new THREE.Mesh(new THREE.PlaneGeometry(0.8, 0.5), monitorMat);
-  screen.position.set(12, 0.78 + 0.32, 12.83); screen.rotation.y = Math.PI; scene.add(screen);
-  addBox(darkMetal, 12, 0, 11.5, 0.6, 0.5, 0.6);
-  // Breaker panel on the security office wall
-  addBox(metalMat, 9.8, 1.2, 13.75, 1.8, 0.9, 0.15, false);
-  // Server racks with blinking emissive dots (one InstancedMesh for all dots)
-  const rackSpots = [[17.3, 8.5], [17.3, 11.5], [22.7, 8.5], [22.7, 11.5]];
-  const dotGeo = new THREE.BoxGeometry(0.03, 0.03, 0.02);
-  const dotMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
-  const dots = new THREE.InstancedMesh(dotGeo, dotMat, rackSpots.length * 36);
-  const tmp = new THREE.Object3D(), col = new THREE.Color();
-  let di = 0;
-  for (const [x, z] of rackSpots) {
-    addBox(darkMetal, x, 0, z, 0.8, 2.2, 2.0);
-    const face = x < 20 ? x + 0.41 : x - 0.41;
-    for (let k = 0; k < 36; k++) {
-      tmp.position.set(face, 0.3 + (k % 12) * 0.15, z - 0.7 + Math.floor(k / 12) * 0.7 + Math.random() * 0.2);
-      tmp.updateMatrix();
-      dots.setMatrixAt(di, tmp.matrix);
-      dots.setColorAt(di, col.setHSL(Math.random() < 0.7 ? 0.33 : 0.0, 1, 0.5));
-      di++;
+  /** A desk: top + legs. along = 'x' or 'z' (its long side). */
+  const buildDesk = (x, z, w, d, along, solid = true, monitors = 0, backSign = 1) => {
+    const sx = along === 'x' ? w : d, sz = along === 'x' ? d : w;
+    addBox(woodMat, x, 0.72, z, sx, 0.04, sz, false);
+    for (const [ox, oz] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) addBox(darkMetal, x + ox * (sx / 2 - 0.06), 0, z + oz * (sz / 2 - 0.06), 0.05, 0.72, 0.05, false);
+    if (solid) colliders.push(makeBoxCollider(x, z, sx / 2 + 0.02, sz / 2 + 0.02));
+    for (let i = 0; i < monitors; i++) {
+      const off = (i - (monitors - 1) / 2) * 0.9;
+      const mx = along === 'x' ? x + off : x + backSign * 0.25, mz = along === 'x' ? z + backSign * 0.25 : z + off;
+      addBox(darkMetal, mx, 0.76, mz, along === 'x' ? 0.8 : 0.1, 0.52, along === 'x' ? 0.1 : 0.8, false);
+      const screen = new THREE.Mesh(new THREE.PlaneGeometry(0.72, 0.44), monitorMat);
+      screen.position.set(mx - (along === 'x' ? 0 : backSign * 0.06), 1.02, mz - (along === 'x' ? backSign * 0.06 : 0));
+      screen.rotation.y = along === 'x' ? (backSign > 0 ? Math.PI : 0) : (backSign > 0 ? -Math.PI / 2 : Math.PI / 2);
+      scene.add(screen);
+    }
+  };
+  for (const h of layout.hides) {
+    if (h.type === 'locker') {
+      buildLocker(h.x, h.z, h.face);
+      colliders.push(makeBoxCollider(h.x, h.z, 0.32, 0.32));
+    } else if (h.type === 'desk') {
+      // The desk's long side is perpendicular to the way the hider looks out.
+      const along = Math.abs(Math.cos(h.face)) > 0.5 ? 'z' : 'x';
+      const back = along === 'x' ? -Math.sign(Math.sin(h.face)) : -Math.sign(Math.cos(h.face));
+      buildDesk(h.x, h.z, h.w || 3, 1.0, along, true, h.monitors ? 2 : 1, back);
     }
   }
+
+  // ---- Furniture ----
+  const rackDots = [];
+  for (const p of layout.props) {
+    const sx = p.w, sz = p.d;
+    switch (p.k) {
+      case 'crate': {
+        if (p.h > 1.3) { // a stack of two
+          addBox(crateMat, p.x, 0, p.z, sx, p.h * 0.55, sz, false);
+          addBox(crateMat, p.x + 0.05, p.h * 0.55, p.z - 0.04, sx * 0.85, p.h * 0.45, sz * 0.85, false, 0.12);
+        } else addBox(crateMat, p.x, 0, p.z, sx, p.h, sz, false);
+        break;
+      }
+      case 'pallet':
+        addBox(woodMat, p.x, 0, p.z, sx, 0.14, sz, false);
+        addBox(crateMat, p.x - sx * 0.22, 0.14, p.z, sx * 0.5, p.h - 0.14, sz * 0.9, false);
+        addBox(crateMat, p.x + sx * 0.26, 0.14, p.z + 0.05, sx * 0.42, (p.h - 0.14) * 0.7, sz * 0.8, false, -0.1);
+        break;
+      case 'partition':
+        addBox(fabricMat, p.x, 0, p.z, sx, p.h, sz, false);
+        addBox(metalMat, p.x, p.h, p.z, sx + 0.02, 0.03, sz + 0.02, false);
+        break;
+      case 'desk':
+        buildDesk(p.x, p.z, Math.max(sx, sz), Math.min(sx, sz), sx >= sz ? 'x' : 'z', false, 1, -1);
+        break;
+      case 'cabinet':
+        addBox(metalMat, p.x, 0, p.z, sx, p.h, sz, false);
+        for (let i = 1; i < 4; i++) addBox(darkMetal, p.x, p.h * i / 4 - 0.02, p.z, sx + 0.02, 0.02, sz + 0.02, false);
+        break;
+      case 'rack': {
+        addBox(darkMetal, p.x, 0, p.z, sx, p.h, sz, false);
+        // Blinking status lights on both long faces
+        const alongX = sx > sz, len = Math.max(sx, sz);
+        for (const side of [-1, 1]) {
+          for (let k = 0; k < Math.floor(len * 10); k++) {
+            const t = (k % Math.floor(len * 2.5)) / (len * 2.5) - 0.5 + 0.02;
+            const row = Math.floor(k / Math.floor(len * 2.5));
+            const y = 0.35 + row * 0.42 + Math.random() * 0.05;
+            rackDots.push(alongX ? [p.x + t * len, y, p.z + side * (sz / 2 + 0.01)] : [p.x + side * (sx / 2 + 0.01), y, p.z + t * len]);
+          }
+        }
+        break;
+      }
+      case 'shelf': {
+        // Open shelving frame with boards and boxes on them
+        const alongX = sx > sz;
+        for (const ox of [-1, 1]) for (const oz of [-1, 1]) addBox(metalMat, p.x + ox * (sx / 2 - 0.03), 0, p.z + oz * (sz / 2 - 0.03), 0.05, p.h, 0.05, false);
+        for (let y = 0.12; y < p.h - 0.1; y += 0.45) {
+          addBox(darkMetal, p.x, y - 0.02, p.z, sx, 0.03, sz, false);
+          const len = alongX ? sx : sz;
+          for (let t = -len / 2 + 0.3; t < len / 2 - 0.3; t += 0.5 + Math.random() * 0.4) {
+            if (Math.random() < 0.3) continue;
+            const bw = 0.25 + Math.random() * 0.3, bh = 0.15 + Math.random() * 0.22;
+            addBox(Math.random() < 0.5 ? crateMat : woodMat, alongX ? p.x + t : p.x, y + 0.01, alongX ? p.z : p.z + t,
+              alongX ? bw : sz * 0.8, Math.min(bh, 0.4), alongX ? sz * 0.8 : bw, false);
+          }
+        }
+        break;
+      }
+      case 'deposit': {
+        addBox(metalMat, p.x, 0, p.z, sx, p.h, sz, false);
+        for (let y = 0.3; y < p.h; y += 0.3) addBox(darkMetal, p.x - sx / 2 - 0.005, y, p.z, 0.01, 0.015, sz, false);
+        for (let t = -sz / 2 + 0.3; t < sz / 2; t += 0.3) addBox(darkMetal, p.x - sx / 2 - 0.005, 0, p.z + t, 0.01, p.h, 0.015, false);
+        break;
+      }
+      case 'boiler': {
+        const r = Math.min(sx, sz) / 2 - 0.05;
+        const b = cast(new THREE.Mesh(new THREE.CylinderGeometry(r, r, p.h, 18), metalMat));
+        b.position.set(p.x, p.h / 2, p.z); scene.add(b);
+        const pipe = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.12, WALL_H - p.h, 8), darkMetal);
+        pipe.position.set(p.x, p.h + (WALL_H - p.h) / 2, p.z); scene.add(pipe);
+        const glow = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.08, 0.02), new THREE.MeshBasicMaterial({ color: 0xff6a20 }));
+        glow.position.set(p.x - r - 0.01, 0.5, p.z); glow.rotation.y = Math.PI / 2; scene.add(glow);
+        break;
+      }
+      case 'lockerbank': {
+        const alongX = sx > sz, len = alongX ? sx : sz, n = Math.max(1, Math.round(len / 0.6));
+        for (let i = 0; i < n; i++) {
+          const t = -len / 2 + (i + 0.5) * len / n;
+          addBox(lockerMat, alongX ? p.x + t : p.x, 0, alongX ? p.z : p.z + t, alongX ? len / n - 0.02 : sx, p.h, alongX ? sz : len / n - 0.02, false);
+        }
+        break;
+      }
+      case 'bench':
+        addBox(woodMat, p.x, 0.4, p.z, sx, 0.05, sz, false);
+        addBox(darkMetal, p.x, 0, p.z, sx * 0.3, 0.4, sz * 0.9, false);
+        break;
+      default:
+        addBox(crateMat, p.x, 0, p.z, sx, p.h, sz, false);
+    }
+    if (p.solid !== false) colliders.push(makeBoxCollider(p.x, p.z, sx / 2 + 0.02, sz / 2 + 0.02));
+  }
+  // Server rack dots: one InstancedMesh for all of them
+  const dotGeo = new THREE.BoxGeometry(0.03, 0.03, 0.03);
+  const dots = new THREE.InstancedMesh(dotGeo, new THREE.MeshBasicMaterial({ color: 0xffffff }), Math.max(1, rackDots.length));
+  const tmp = new THREE.Object3D(), col = new THREE.Color();
+  rackDots.forEach(([x, y, z], i) => {
+    tmp.position.set(x, y, z); tmp.updateMatrix(); dots.setMatrixAt(i, tmp.matrix);
+    dots.setColorAt(i, col.setHSL(Math.random() < 0.7 ? 0.33 : 0.0, 1, 0.5));
+  });
   scene.add(dots);
   world.rackDots = dots;
+
+  // Plinths in EVERY possible loot room (so the empty ones don't give it away)
+  for (const L of layout.lootRooms) {
+    addBox(darkMetal, L.gold[0], 0, L.gold[2], 0.8, L.gold[1], 0.8);
+    addBox(darkMetal, L.docs[0], 0, L.docs[2], 0.8, L.docs[1], 0.8);
+  }
+  // Breaker panel on the security office wall
+  addBox(metalMat, 24.25, 1.2, 6.9, 0.15, 0.9, 1.8, false);
   // Pipes along the corridor ceilings + beams across them
   const pipeGeo = new THREE.CylinderGeometry(0.08, 0.08, 1, 10);
-  for (const [xa, xb, z] of [[8, 24, 2.45], [24, 40, 2.45], [8, 40, 5.55]]) {
-    const p = cast(new THREE.Mesh(pipeGeo, metalMat), true, false);
-    p.scale.y = xb - xa; p.rotation.z = Math.PI / 2;
-    p.position.set((xa + xb) / 2, WALL_H - 0.35, z);
-    scene.add(p);
+  for (const r of layout.rooms.filter(r => r.corridor)) {
+    const alongX = r.x1 - r.x0 > r.z1 - r.z0;
+    for (const side of [0.45, r.corridor ? (alongX ? r.z1 - r.z0 - 0.45 : r.x1 - r.x0 - 0.45) : 0]) {
+      const p = cast(new THREE.Mesh(pipeGeo, metalMat), true, false);
+      if (alongX) { p.scale.y = r.x1 - r.x0; p.rotation.z = Math.PI / 2; p.position.set((r.x0 + r.x1) / 2, WALL_H - 0.35, r.z0 + side); }
+      else { p.scale.y = r.z1 - r.z0; p.rotation.x = Math.PI / 2; p.position.set(r.x0 + side, WALL_H - 0.35, (r.z0 + r.z1) / 2); }
+      scene.add(p);
+    }
+    const len = alongX ? r.x1 - r.x0 : r.z1 - r.z0;
+    for (let t = 2; t < len; t += 4) {
+      if (alongX) addBox(darkMetal, r.x0 + t, WALL_H - 0.25, (r.z0 + r.z1) / 2, 0.25, 0.25, r.z1 - r.z0, false);
+      else addBox(darkMetal, (r.x0 + r.x1) / 2, WALL_H - 0.25, r.z0 + t, r.x1 - r.x0, 0.25, 0.25, false);
+    }
   }
-  for (let x = 10; x < 40; x += 4) {
-    addBox(darkMetal, x, WALL_H - 0.25, 4, 0.25, 0.25, 4, false);
+
+  // ---- Roof duct: low ceiling, the hatch, the grille into the janitor room ----
+  const duct = layout.rooms.find(r => r.crawl);
+  addBox(metalMat, (duct.x0 + duct.x1) / 2, DUCT_H, (duct.z0 + duct.z1) / 2, duct.x1 - duct.x0, 0.06, duct.z1 - duct.z0, false);
+  const ductMouth = layout.openings.find(o => o.duct);
+  const grille = new THREE.Group();
+  for (let i = 0; i < 8; i++) {
+    const slat = new THREE.Mesh(new THREE.BoxGeometry(ductMouth.to - ductMouth.from, 0.04, 0.05), darkMetal);
+    slat.position.set(0, 0.1 + i * 0.14, 0); grille.add(slat);
   }
-  // Extraction zone floor marking + green EXIT sign
-  const ex = layout.extraction;
+  grille.position.set((ductMouth.from + ductMouth.to) / 2, 0, ductMouth.at);
+  scene.add(grille);
+  const grilleCol = makeBoxCollider(grille.position.x, ductMouth.at, (ductMouth.to - ductMouth.from) / 2 + 0.05, 0.12);
+  grilleCol.grille = true;
+  colliders.push(grilleCol);
+  // The gold bar doesn't fit through the duct mouth: solid only while carrying it
+  const goldGate = makeBoxCollider(grille.position.x, ductMouth.at + 0.1, (ductMouth.to - ductMouth.from) / 2 + 0.05, 0.12);
+  goldGate.goldGate = true; goldGate.disabled = true;
+  colliders.push(goldGate);
+  world.goldGate = goldGate;
+  const hatchE = entranceById.vent.spawn;
+  const hatchMat = new THREE.MeshBasicMaterial({ color: 0x9fb8ff });
+  const hatch = new THREE.Mesh(new THREE.PlaneGeometry(0.9, 0.9), hatchMat);
+  hatch.rotation.x = Math.PI / 2; hatch.position.set(hatchE.x + 0.1, DUCT_H - 0.035, hatchE.z); scene.add(hatch);
+  for (let y = 0.25; y < DUCT_H; y += 0.3) addBox(metalMat, hatchE.x + 0.5, y, hatchE.z, 0.04, 0.03, 0.5, false); // ladder rungs
+
+  // ---- Entrances: exit zone markings, the main door, the dock shutter ----
   const zoneMat = new THREE.MeshBasicMaterial({ color: 0x2a6a3a, transparent: true, opacity: 0.35, depthWrite: false });
-  const zone = new THREE.Mesh(new THREE.PlaneGeometry(ex.x1 - ex.x0, ex.z1 - ex.z0), zoneMat);
-  zone.rotation.x = -Math.PI / 2;
-  zone.position.set((ex.x0 + ex.x1) / 2, 0.01, (ex.z0 + ex.z1) / 2);
-  scene.add(zone);
   const signMat = new THREE.MeshStandardMaterial({ color: 0x000000, emissive: 0x33ff66, emissiveIntensity: 1.5 });
-  const sign = new THREE.Mesh(new THREE.BoxGeometry(0.8, 0.25, 0.05), signMat);
-  sign.position.set(2.1, 2.6, 0.2); scene.add(sign);
+  world.exits = {};
+  for (const e of layout.entrances) {
+    const ex = e.exit;
+    const zone = new THREE.Mesh(new THREE.PlaneGeometry(ex.x1 - ex.x0, ex.z1 - ex.z0), zoneMat);
+    zone.rotation.x = -Math.PI / 2;
+    zone.position.set((ex.x0 + ex.x1) / 2, 0.012, (ex.z0 + ex.z1) / 2);
+    scene.add(zone);
+    world.exits[e.id] = zone;
+  }
+  // Main door (exterior, always the way in/out) + EXIT sign
+  addBox(doorMat, 0.18, 0, 2.2, 0.06, DOOR_H, 1.4, false);
+  const sign = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.25, 0.8), signMat);
+  sign.position.set(0.2, 2.65, 2.2); scene.add(sign);
+  // Dock roller shutter on the east wall: raised when the dock is open
+  const shutterMat = new THREE.MeshStandardMaterial({ color: 0x6c7276, roughness: 0.5, metalness: 0.6 });
+  const shutter = new THREE.Group();
+  for (let i = 0; i < 12; i++) {
+    const slat = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.2, 3.0), shutterMat);
+    slat.position.set(0, 0.1 + i * 0.2, 0); shutter.add(slat);
+  }
+  shutter.position.set(47.78, 0, 25);
+  scene.add(shutter);
+  const night = new THREE.Mesh(new THREE.PlaneGeometry(3.0, 2.4), new THREE.MeshBasicMaterial({ color: 0x0b1424 }));
+  night.position.set(47.82, 1.2, 25); night.rotation.y = -Math.PI / 2; scene.add(night);
+  const dockSign = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.25, 0.8), signMat);
+  dockSign.position.set(47.75, 2.75, 25); scene.add(dockSign);
+
+  /** Which entrances are open this round (dock shutter, duct grille, exit zones). */
+  world.setEntrances = (ids = ['main']) => {
+    world.openEntrances = ids.slice();
+    for (const id in world.exits) world.exits[id].visible = ids.includes(id);
+    const dockOpen = ids.includes('dock');
+    shutter.position.y = dockOpen ? 1.25 : 0;
+    dockSign.visible = dockOpen;
+    const ventOpen = ids.includes('vent');
+    grille.position.y = ventOpen ? -5 : 0;          // unscrewed and gone
+    grilleCol.disabled = ventOpen;
+    hatchMat.color.set(ventOpen ? 0x9fb8ff : 0x111318);
+  };
+
+  // ---- Floor hazards: glass patches and loose panels ----
+  const glassMat = new THREE.MeshStandardMaterial({ color: 0x9fc8b0, roughness: 0.1, metalness: 0.3, emissive: 0xffffff, emissiveIntensity: 0.05 });
+  const shardGeo = new THREE.BoxGeometry(0.05, 0.006, 0.035);
+  world.debris = {};
+  for (const d of layout.debris) {
+    const n = 42, im = new THREE.InstancedMesh(shardGeo, glassMat, n);
+    for (let i = 0; i < n; i++) {
+      const a = Math.random() * Math.PI * 2, rr = Math.sqrt(Math.random()) * d.r;
+      tmp.position.set(d.x + Math.cos(a) * rr, 0.01, d.z + Math.sin(a) * rr);
+      tmp.rotation.set(0, Math.random() * 6, 0);
+      const s = 0.5 + Math.random() * 1.5; tmp.scale.set(s, 1, s);
+      tmp.updateMatrix(); im.setMatrixAt(i, tmp.matrix);
+    }
+    tmp.scale.set(1, 1, 1); tmp.rotation.set(0, 0, 0);
+    im.visible = false;
+    scene.add(im);
+    world.debris[d.id] = im;
+  }
+  const panelMat = new THREE.MeshStandardMaterial({ color: 0x5e6468, roughness: 0.4, metalness: 0.7, emissive: 0xffffff, emissiveIntensity: 0.02 });
+  world.panels = {};
+  for (const p of layout.panels) {
+    const m = new THREE.Mesh(new THREE.BoxGeometry(0.9, 0.025, 0.9), panelMat);
+    m.position.set(p.x, 0.02, p.z); m.rotation.set(0.03, 0.08, -0.025);
+    m.visible = false; scene.add(m);
+    world.panels[p.id] = m;
+  }
+  /** Glass glints in night vision; in colour it's barely visible. */
+  world.setHazardVisibility = (nv) => {
+    glassMat.emissiveIntensity = nv ? 0.9 : 0.04;
+    panelMat.emissiveIntensity = nv ? 0.25 : 0.02;
+  };
+  world.setHazards = (debrisIds = [], panelIds = []) => {
+    for (const id in world.debris) world.debris[id].visible = debrisIds.includes(id);
+    for (const id in world.panels) world.panels[id].visible = panelIds.includes(id);
+  };
 
   // ---- Loot ----
   const goldMat = new THREE.MeshStandardMaterial({ color: 0xffcc55, roughness: 0.3, metalness: 1, emissive: 0x221500 });
@@ -714,21 +1300,26 @@ export function buildWorld(scene, { shadows = true } = {}) {
   scene.add(keycard);
   world.keycard = keycard;
   world.readers = {};
+  world.readerPos = {};
   for (const L of layout.lootRooms) {
-    const d = doorById[L.door];
-    const rm = new THREE.MeshBasicMaterial({ color: 0x333333 });
-    const reader = new THREE.Group();
-    reader.add(new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.16, 0.04), darkMetal));
-    const led = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.02, 0.045), rm); led.position.y = 0.05; reader.add(led);
-    // beside the door frame on the corridor side
-    const side = d.axis === 'x' ? { x: d.x + DOOR_W / 2 + 0.25, z: d.z - 0.17 } : { x: d.x - 0.17, z: d.z + DOOR_W / 2 + 0.25 };
-    reader.position.set(side.x, 1.3, side.z);
-    if (d.axis === 'z') reader.rotation.y = Math.PI / 2;
-    scene.add(reader);
-    world.readers[L.door] = rm;
+    for (const rd of L.doors) {
+      const d = doorById[rd.id];
+      const rm = new THREE.MeshBasicMaterial({ color: 0x333333 });
+      const reader = new THREE.Group();
+      reader.add(new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.16, 0.04), darkMetal));
+      const led = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.02, 0.045), rm); led.position.y = 0.05; reader.add(led);
+      // beside the door frame, on the outside face of the wall
+      const off = d.bars ? 0.08 : 0.17;
+      const pos = d.axis === 'x' ? { x: d.x + DOOR_W / 2 + 0.25, z: d.z + rd.side * off } : { x: d.x + rd.side * off, z: d.z + DOOR_W / 2 + 0.25 };
+      reader.position.set(pos.x, 1.3, pos.z);
+      if (d.axis === 'z') reader.rotation.y = Math.PI / 2;
+      scene.add(reader);
+      world.readers[rd.id] = rm;
+      world.readerPos[rd.id] = pos;
+    }
   }
 
-  /** Place this round's loot + keycard and arm the right keycard reader. */
+  /** Place this round's loot + keycard, arm the keycard readers, open the entrances. */
   world.setRound = (setup) => {
     for (const id in world.loot) {
       const L = world.loot[id], at = setup[id];
@@ -741,8 +1332,12 @@ export function buildWorld(scene, { shadows = true } = {}) {
     keycard.visible = true;
     keycard.position.set(setup.key[0], setup.key[1] + 0.01, setup.key[2]);
     keycard.rotation.set(0, Math.random() * 3, 0);
-    for (const id in world.readers) world.readers[id].color.set(id === setup.door ? 0xff2222 : 0x333333);
-    for (const id in world.doors) world.doors[id].keycard = id === setup.door;
+    const kd = setup.doors || [];
+    for (const id in world.readers) world.readers[id].color.set(kd.includes(id) ? 0xff2222 : 0x333333);
+    for (const id in world.doors) world.doors[id].keycard = kd.includes(id);
+    world.setEntrances(setup.entrances || ['main']);
+    world.setHazards(setup.debris || [], setup.panels || []);
+    world.setup = setup;
   };
   world.setReaderOpen = (doorId) => { if (world.readers[doorId]) world.readers[doorId].color.set(0x22ff66); };
   world.setRound(rollRoundSetup());   // a default until the host says otherwise
@@ -775,43 +1370,53 @@ export function buildWorld(scene, { shadows = true } = {}) {
     t.beam.geometry.dispose(); t.beam.material.dispose();
     delete world.tripwires[id];
   };
-  /** The beam is infrared: only clearly visible through night vision. */
-  world.setTripwireVisibility = (nv) => {
-    for (const id in world.tripwires) world.tripwires[id].beam.material.opacity = nv ? 0.9 : 0.06;
+  /** The beam is infrared: only clearly visible through night vision. Off in a blackout. */
+  world.setTripwireVisibility = (nv, powered = true) => {
+    for (const id in world.tripwires) {
+      const t = world.tripwires[id];
+      t.beam.visible = powered;
+      t.beam.material.opacity = nv ? 0.9 : 0.06;
+    }
   };
+
+  // ---- Blackout: every light dies (their on/off state is kept for later) ----
+  world.blackout = false;
+  world.setBlackout = (on) => { world.blackout = on; };
 
   // ---- Per-frame animation: light fades/flicker, alarm, blinking dots ----
   world.update = (dt, time) => {
     for (const id in world.lights) {
       const l = world.lights[id];
+      const cut = world.blackout ? 0 : 1;
       if (l.fade) {
         l.fade.t += dt;
         const k = Math.min(1, l.fade.t / l.fade.dur);
         l.level = l.fade.from + (l.fade.to - l.fade.from) * k;
         // Flicker while fading
         const flick = k < 1 ? (Math.random() < 0.45 ? 0.15 : 1) : 1;
-        l.light.intensity = l.base * l.level * flick;
-        l.lampMat.emissiveIntensity = 2 * l.level * flick;
+        l.light.intensity = l.base * l.level * flick * cut;
+        l.lampMat.emissiveIntensity = 2 * l.level * flick * cut;
         if (k >= 1) l.fade = null;
       } else {
         // Very subtle hum flicker on lit lamps
         const f = l.on ? (Math.random() < 0.004 ? 0.4 : 1) : 0;
-        l.light.intensity = l.base * l.level * f;
-        l.lampMat.emissiveIntensity = 2 * l.level * f;
+        l.light.intensity = l.base * l.level * f * cut;
+        l.lampMat.emissiveIntensity = 2 * l.level * f * cut;
       }
     }
     if (world.alarm.active > 0) {
       world.alarm.active -= dt;
       const on = Math.sin(time * 14) > 0 ? 1 : 0;
-      world.alarm.light.intensity = 30 * on;
+      for (const l of world.alarm.lights) l.intensity = 30 * on;
       world.alarm.mat.emissiveIntensity = 4 * on;
     } else {
-      world.alarm.light.intensity = 0;
+      for (const l of world.alarm.lights) l.intensity = 0;
       world.alarm.mat.emissiveIntensity = 0.1;
     }
-    camLedMat.color.setRGB(Math.sin(time * 3) > 0.6 ? 1 : 0.15, 0, 0);
-    // Server rack dots: toggle a few at random each frame
-    if (Math.random() < 0.5) {
+    camLedMat.color.setRGB(!world.blackout && Math.sin(time * 3) > 0.6 ? 1 : 0.15, 0, 0);
+    // Server rack dots: toggle a few at random each frame (dark in a blackout)
+    dots.visible = !world.blackout;
+    if (Math.random() < 0.5 && dots.count) {
       const i = (Math.random() * dots.count) | 0;
       dots.setColorAt(i, col.setHSL(Math.random() < 0.7 ? 0.33 : 0.0, 1, Math.random() < 0.3 ? 0.05 : 0.5));
       dots.instanceColor.needsUpdate = true;

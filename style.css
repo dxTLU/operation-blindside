@@ -224,3 +224,37 @@ input#code {
 .brief-panel p { min-height: 4.5em; font-size: 16px; line-height: 1.5; }
 #brief-bar { background: var(--green); }
 #handoff h1 { font-size: 40px; letter-spacing: 6px; }
+
+/* ---------- Ring-map update: loadout, prep, intel, bonuses ---------- */
+#loadout { z-index: 32; }
+#briefing { z-index: 35; }
+.lo-panel { max-width: 860px; width: 94vw; }
+.lo-head { display: flex; align-items: baseline; justify-content: space-between; }
+.lo-head h2 { margin: 0; color: #fff; letter-spacing: 3px; }
+#lo-timer { font-size: 22px; color: var(--amber); }
+.lo-label { font-size: 12px; letter-spacing: 2px; color: var(--cyan); margin: 12px 0 6px; grid-column: 1 / -1; }
+.lo-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 8px; }
+.lo-card { text-align: left; display: flex; flex-direction: column; gap: 4px; padding: 10px; font-size: 12px; line-height: 1.35;
+  font-family: var(--font); background: rgba(0,0,0,0.4); color: var(--fg); border: 1px solid #1f4a33; cursor: pointer; }
+.lo-card:hover { border-color: var(--green); }
+.lo-card b { font-size: 14px; color: #fff; }
+.lo-card em { font-style: normal; color: var(--amber); }
+.lo-card span { opacity: 0.8; }
+.lo-card.on { background: rgba(61,255,122,0.18); border-color: var(--green); box-shadow: 0 0 8px rgba(61,255,122,0.35); }
+#loadout.locked .lo-card { opacity: 0.6; cursor: default; }
+.lo-foot { display: flex; align-items: center; gap: 16px; margin-top: 14px; }
+#hud-intel { position: absolute; top: 9vh; left: 50%; transform: translateX(-50%); font-size: 13px; color: #ffe27a; letter-spacing: 1px; }
+#ov-cams { display: grid; grid-template-columns: 1fr 1fr; grid-auto-rows: minmax(0, 1fr); }
+#overseer { grid-template-columns: 1fr 360px; }
+.feed.jammed { border-color: #6a5a8a; }
+.trap-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.trap-grid .btn { padding: 5px 6px; font-size: 12px; }
+#ov-traps .ready-btn { background: rgba(61,255,122,0.15); border-color: var(--green); color: var(--green); }
+#bonuses { margin-top: 10px; font-size: 13px; }
+#bonuses .bonus-head { color: var(--cyan); letter-spacing: 2px; margin-bottom: 4px; }
+#bonuses .bonus-head b { color: #fff; font-size: 20px; margin-left: 8px; }
+#bonuses .bonus { display: flex; justify-content: space-between; opacity: 0.45; border-bottom: 1px dotted #14402a; }
+#bonuses .bonus.got { opacity: 1; color: var(--green); }
+#match-score .dim { opacity: 0.7; }
+.feed-label { max-width: 68%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 10px; }
+.feed-rec { font-size: 10px; }

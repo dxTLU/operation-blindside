@@ -9,12 +9,11 @@
 // Everything here uses `this` = the Thief instance.
 // =============================================================================
 import * as THREE from 'three';
-import { layout, roomAt, roomById, doorById, hideById, resolveCircle, segmentBlocked, WALL_H } from './world.js';
+import { layout, roomAt, roomById, doorById, resolveCircle, WALL_H } from './world.js';
 import { audio } from './audio.js';
 import { MSG, CFG, clamp, lerp, damp } from './state.js';
 import { Lockpick } from './lockpick.js';
-import { buildGuardModel } from './guard.js';
-import { showRoundEnd, setLobby, hideRoundEnd, saveMatch } from './match.js';
+import { showRoundEnd, setLobby, hideRoundEnd, saveMatch, hideLoadout } from './match.js';
 
 const $ = id => document.getElementById(id);
 const mmss = s => `${String(Math.floor(Math.max(0, s) / 60)).padStart(2, '0')}:${String(Math.floor(Math.max(0, s) % 60)).padStart(2, '0')}`;
@@ -52,13 +51,6 @@ export const ThiefExtras = {
       },
       onDone: () => this._pickDone(),
     });
-    // The guard (positions arrive from the host 10x/sec)
-    this.guardModel = buildGuardModel({ light: true });
-    this.guardModel.group.visible = false;
-    this.scene.add(this.guardModel.group);
-    this.guardSnaps = [];
-    this.guardView = null;
-    this.guardStepPhase = 0;
   },
 
   _resetExtras() {
@@ -68,7 +60,6 @@ export const ThiefExtras = {
     for (const s of this.shards) s.mesh.removeFromParent();
     for (const id in this.world.tripwires) this.world.removeTripwire(id);
     for (const r in this.world.gasClouds) this.world.setGas(r, 0);
-    this.scene.remove(this.guardModel.group);
     this._initExtras();
     this._updateInv();
     $('collapse-warn').classList.add('hidden');
@@ -96,9 +87,22 @@ export const ThiefExtras = {
         else { this.world.addTripwire(m); this.twSide[m.id] = undefined; }
         return true;
       case MSG.GUARD:
-        this.guardSnaps.push({ ...m, t: performance.now() });   // (m.t is the message type — overwrite it)
-        if (this.guardSnaps.length > 20) this.guardSnaps.shift();
-        this.guardModel.group.visible = true;
+        this._guardSnap(m);
+        return true;
+      case MSG.PHASE:
+        this._setPhase(m.phase, m.left, m);
+        return true;
+      case MSG.DRONE:
+        if (m.dead) this._droneLost('DRONE DESTROYED BY THE OVERSEER');
+        return true;
+      case MSG.SWEEP:
+        this._onSweep(m);
+        return true;
+      case MSG.BLACKOUT:
+        this._setBlackout(!!m.on, m.lights);
+        return true;
+      case MSG.MSENSOR:
+        this._onMSensor(m);
         return true;
       case MSG.GDOOR: {
         const door = this.world.doors[m.id];
@@ -133,7 +137,11 @@ export const ThiefExtras = {
       }
       case MSG.TIMER:
         this.timeLeft = m.left;
-        if (m.warn) { this._hint('SECURITY IS ONE MINUTE OUT', 3500); audio.alarm(2, { x: 0, y: 2, z: -6 }); }
+        if (m.warn) {
+          this._hint(m.response ? 'SECURITY RESPONDING — they know. ONE MINUTE. GET OUT.' : 'SECURITY IS ONE MINUTE OUT', 3500);
+          audio.alarm(2, { x: 0, y: 2, z: -6 });
+          if (m.response) this.panic = Math.min(1, this.panic + 0.2);
+        }
         return true;
       case MSG.LOBBY:
         setLobby(m);
@@ -154,12 +162,19 @@ export const ThiefExtras = {
     if (m.trips) for (const t of m.trips) this._handleExtra({ t: MSG.TRIP, ...t });
     if (m.gas) { this.gasRoom = m.gas.room; this.gasPhase = m.gas.phase; }
     if (m.lobby) setLobby(m.lobby);
+    if (m.reinforced) this.world.setDoorReinforced(m.reinforced, true);
+    if (m.msensor) this._onMSensor(m.msensor);
+    if (m.blackout !== undefined && !!m.blackout !== this.blackout) this._setBlackout(!!m.blackout);
+    if (m.phase && !m.over) this._setPhase(m.phase, m.left, m);
   },
 
   _roundEnd(m) {
     this.over = true;
     this._releaseDoor?.();
     this.lockpick.stop();
+    hideLoadout();
+    this.drone.alive = false;
+    audio.droneUpdate(null);
     if (m.match) { this.match = m.match; saveMatch(m.match); }
     if (document.pointerLockElement) document.exitPointerLock();
     $('collapse-warn').classList.add('hidden');
@@ -182,6 +197,7 @@ export const ThiefExtras = {
     const doorId = this._doorUnderCrosshair();
     if (doorId) {
       const door = this.world.doors[doorId];
+      if (door.locked && door.reinforced) { this._hint('REINFORCED — steel bars. This one can’t be picked. Go round.', 2500); audio.rattle({ x: door.def.x, y: 1.1, z: door.def.z }); return true; }
       if (door.locked) { this._startPick(doorId); return true; }
       if (door.keycard && !this.hasKey) { this._hint('KEYCARD REQUIRED — find the card.', 2500); audio.beep(false, { x: door.def.x, y: 1.3, z: door.def.z }); return true; }
     }
@@ -223,6 +239,7 @@ export const ThiefExtras = {
     const doorId = this._doorUnderCrosshair();
     if (doorId) {
       const door = this.world.doors[doorId];
+      if (door.locked && door.reinforced) return 'REINFORCED — can’t pick';
       if (door.locked) return 'E — pick the lock';
       if (door.keycard && !this.hasKey) return 'KEYCARD REQUIRED';
       return '';
@@ -280,7 +297,7 @@ export const ThiefExtras = {
     const door = this.world.doors[doorId];
     this.picking = doorId;
     this.vel.set(0, 0);
-    this.lockpick.start(`${door.def.id} ${door.def.name}`);
+    this.lockpick.start(`${door.def.id} ${door.def.name}`, this.has('pick') ? { pins: 2, bonus: 0.08 } : {});
     audio.pick('tick', this._pickPos());
   },
   _pickPos() {
@@ -310,6 +327,7 @@ export const ThiefExtras = {
   throwBottle() {
     if (this.hidden || this.picking) return;
     if (this.heavy) { this._hint('Hands full.', 1500); return; }
+    if (!this.has('bottles')) { this._hint('No bottles in this loadout.', 1500); return; }
     if (this.bottles <= 0) { this._hint('No bottles left.', 1500); return; }
     this.bottles--;
     this._updateInv();
@@ -376,8 +394,7 @@ export const ThiefExtras = {
   },
 
   _updateInv() {
-    $('inv-key').classList.toggle('hidden', !this.hasKey);
-    $('inv-bottles').textContent = `BOTTLES ×${this.bottles}  [G]`;
+    $('hud-inv').textContent = this._invText ? this._invText() : '';
   },
 
   // ---------------------------------------------------------------------------
@@ -395,8 +412,9 @@ export const ThiefExtras = {
     }
     this._updateProjectiles(dt);
 
-    // Tripwires: crossing the beam line trips it (unless hidden)
+    // Tripwires: crossing the beam line trips it (unless hidden or the power is out)
     for (const id in this.world.tripwires) {
+      if (this.blackout) { this.twSide[id] = undefined; continue; }
       const t = this.world.tripwires[id].def;
       const ex = t.x1 - t.x0, ez = t.z1 - t.z0, len2 = ex * ex + ez * ez;
       const side = Math.sign(ex * (this.pos.z - t.z0) - ez * (this.pos.x - t.x0));
@@ -457,43 +475,14 @@ export const ThiefExtras = {
     this._promptT = (this._promptT || 0) - dt;
     if (this._promptT <= 0) { this._promptT = 0.2; $('prompt').textContent = this._promptText(); }
 
-    this.world.setTripwireVisibility(this.mode === 0);
+    this.world.setTripwireVisibility(this.mode === 0, !this.blackout);
   },
 
   _soloEnd(won, reason) {
     if (this.over) return;
-    this.stats.time = Math.round(this.time);
-    this._roundEnd({ winner: won ? 'thief' : 'overseer', reason, stats: this.stats, path: this.path, events: this.events });
-  },
-
-  _updateGuardView(dt) {
-    const s = this.guardSnaps;
-    if (!s.length) { this.guardView = null; return; }
-    const rt = performance.now() - 100;
-    let i = s.length - 1;
-    while (i > 0 && s[i - 1].t > rt) i--;
-    const a = s[Math.max(0, i - 1)], b = s[i];
-    const k = clamp((rt - a.t) / Math.max(1, b.t - a.t), 0, 1);
-    let dy = b.yaw - a.yaw; dy = Math.atan2(Math.sin(dy), Math.cos(dy));
-    const G = this.guardView = { x: lerp(a.x, b.x, k), z: lerp(a.z, b.z, k), yaw: a.yaw + dy * k, st: b.st, m: b.m };
-    if (G.m) this.guardStepPhase += dt * (G.st === 'chase' ? 3.2 : G.st === 'dispatched' ? 2.4 : 1.7);
-    this.guardModel.setPose(G.x, G.z, G.yaw, this.guardStepPhase, !!G.m);
-    // Guard footsteps (positional, surface-aware)
-    if (G.m && Math.floor(this.guardStepPhase) !== this._gStep) {
-      this._gStep = Math.floor(this.guardStepPhase);
-      const fl = roomAt(G.x, G.z)?.floor || 'concrete';
-      audio.footstep({ surface: fl, sprint: G.st === 'chase', pos: { x: G.x, y: 0.1, z: G.z }, vol: 1.6 });
-    }
-  },
-
-  /** Extra panic from the guard: seeing it, and much more when it's chasing. */
-  _guardFear() {
-    const G = this.guardView;
-    if (!G || this.hidden) return G && this.hidden && Math.hypot(G.x - this.pos.x, G.z - this.pos.z) < 4 ? 0.1 : 0;
-    const d = Math.hypot(G.x - this.pos.x, G.z - this.pos.z);
-    if (G.st === 'chase') return 0.35;
-    if (d > 12 || segmentBlocked(this.pos.x, this.pos.z, G.x, G.z, this._doorAngles())) return 0;
-    return d < 6 ? 0.18 : 0.1;
+    this.stats.time = Math.round(this.time - (this.time0 || 0));
+    this._roundEnd({ winner: won ? 'thief' : 'overseer', reason, stats: this.stats, path: this.path, events: this.events,
+      score: this._soloScore(won), entrances: this.world.openEntrances });
   },
 
   _doorAngles() {
@@ -505,7 +494,7 @@ export const ThiefExtras = {
   /** Still / crouched in the dark, unseen: panic drains faster. */
   _isCalm() {
     const room = roomAt(this.pos.x, this.pos.z);
-    const lit = room && layout.lights.some(l => l.room === room.id && this.world.lights[l.id].on);
+    const lit = !this.blackout && room && layout.lights.some(l => l.room === room.id && this.world.lights[l.id].on);
     return !lit && !this.flashOn && (!this.moving || this.crouching) && !this.inCamView;
   },
 };

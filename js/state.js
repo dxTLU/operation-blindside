@@ -36,6 +36,15 @@ export const MSG = {
   LOBBY: 'lobby',      // Overseer -> Thief: {ready:{overseer,thief}, swap, match}
   READY: 'ready',      // Thief -> Overseer: ready (bool)
   NEXT: 'next',        // Overseer -> Thief: start next round {swap, code, match}
+  // Added in the ring-map / prep update:
+  PHASE: 'phase',      // Overseer -> Thief: phase ("loadout" | "prep" | "live"), left (s)
+  LOADOUT: 'loadout',  // Thief -> Overseer: items[], entrance, ready
+  DRONE: 'drone',      // Thief -> Overseer: x,z,yaw,m (scout drone)  |  Overseer -> Thief: dead
+  PREP_READY: 'prepReady', // Thief -> Overseer: done scouting, start whenever
+  SWEEP: 'sweep',      // Overseer -> Thief: room, x, z — a guard announces a sweep on the radio
+  BLACKOUT: 'blackout', // Overseer -> Thief: on, lights (restored states when it ends)
+  JAM: 'jam',          // Thief -> Overseer: id — camera jammed for JAM_TIME
+  MSENSOR: 'msensor',  // Overseer -> Thief: id, x, z, on — the mobile motion sensor
 };
 
 // ---- Tuning -----------------------------------------------------------------
@@ -79,7 +88,8 @@ export const CFG = {
   POWER_MAX: 100,
   POWER_START: 40,
   POWER_REGEN: 2.2,     // per second (~45 s from empty to full)
-  COST: { light: 5, breaker: 15, lock: 10, alarm: 25, gas: 40, lockdown: 60, ping: 20, tripwire: 15, guard: 10 },
+  COST: { light: 5, breaker: 15, lock: 10, alarm: 25, gas: 40, lockdown: 60, ping: 20, tripwire: 15, guard: 10,
+    blackout: 30, sweep: 20, backup: 20, sensorMove: 10 },
   LOCK_RECHARGE: 4,     // a single door can't be re-locked for 4 s
   GAS_WARN: 3,          // warning hiss before the gas
   GAS_TIME: 5,          // seconds of gas
@@ -89,6 +99,20 @@ export const CFG = {
   TRIPWIRES_MAX: 3,
   SENSOR_PING_TIME: 3,
   MATCH_ROUNDS: 3,      // best of 3
+
+  // Round structure
+  LOADOUT_TIME: 40,     // pick 2 items (auto-picks when it runs out)
+  PREP_TIME: 45,        // Overseer plans, Thief scouts with the drone
+  PREP_TRIPWIRES: 2,    // free tripwires during prep (+1 with the loadout item)
+  DRONE_SPEED: 3.2,
+  // "Oh no" moments
+  SWEEP_EVERY: 60,      // a guard sweeps a random room every ~60 s
+  BLACKOUT_TIME: 8,     // once per round: all power off (cameras too)
+  SILENT_ALARM: 30,     // gold lifted -> countdown on the Overseer's screen…
+  SECURITY_RESPONSE: 60, // …then security is at most this far out
+  BACKUP_TIME: 30,      // backup guard (Overseer loadout)
+  JAM_TIME: 10,         // camera jammer (Thief loadout)
+  RECHARGE_BONUS: 1.4,  // Overseer FAST RECHARGE loadout
 
   // Performance
   MAX_PIXEL_RATIO: 1.5,
