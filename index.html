@@ -8,6 +8,29 @@
   <link href="https://fonts.googleapis.com/css2?family=Share+Tech+Mono&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="./style.css">
 
+  <!-- Startup failure banner: a blocked CDN or missing WebGL otherwise leaves a silent black screen. -->
+  <script>
+  (function () {
+    function show(msg) {
+      if (document.getElementById('fatal-banner')) return;
+      var d = document.createElement('div'); d.id = 'fatal-banner';
+      d.style.cssText = 'position:fixed;left:0;right:0;top:0;z-index:99999;background:#300;color:#fff;font:14px monospace;padding:12px 16px;white-space:pre-wrap';
+      d.textContent = 'Operation: Blindside could not start.\n' + msg + '\nTry Chrome/Edge with hardware acceleration on, and allow cdn.jsdelivr.net.';
+      (document.body || document.documentElement).appendChild(d);
+    }
+    window.addEventListener('error', function (e) {
+      var t = e.target;
+      if (t && t.tagName === 'SCRIPT' && !/peerjs/.test(t.src)) show('Failed to load ' + (t.src || 'a script') + ' (blocked network or offline?).');
+      else if (e.message && /webgl|three|import|module/i.test(e.message)) show(e.message);
+    }, true);
+    window.addEventListener('unhandledrejection', function (e) { show(String(e.reason && e.reason.message || e.reason)); });
+    window.addEventListener('DOMContentLoaded', function () {
+      var c = document.createElement('canvas');
+      if (!(c.getContext('webgl2') || c.getContext('webgl'))) show('WebGL is not available in this browser.');
+    });
+  })();
+  </script>
+
   <!-- PeerJS (WebRTC helper). Exposes a global `Peer`. -->
   <script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
 
