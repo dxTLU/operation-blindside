@@ -516,7 +516,8 @@ export const ThiefExtras = {
       if (roomAt(this.pos.x, this.pos.z)?.id === this.gasRoom) this.gasTime = Math.max(this.gasTime, 0.6);
     }
 
-    // Guard: interpolate + footsteps
+    // Guard: (solo AI) + interpolate + footsteps
+    this._updateSoloGuard(dt);
     this._updateGuardView(dt);
 
     // Cameras watching me: glitch on entry

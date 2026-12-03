@@ -14,7 +14,7 @@ import * as THREE from 'three';
 import { layout, roomById, entranceById, segmentBlocked } from './world.js';
 import { audio } from './audio.js';
 import { MSG, CFG, clamp, lerp, requestLock } from './state.js';
-import { buildGuardModel } from './guard.js';
+import { buildGuardModel, GuardBrain, NavGrid } from './guard.js';
 import { Drone, DRONE_EYE } from './drone.js';
 import { cleanLoadout, scoreRound } from './rules.js';
 import { showLoadout, hideLoadout } from './match.js';
@@ -57,6 +57,7 @@ export const ThiefPrep = {
     for (const gi in this.guardsT) this.guardsT[gi].model.group.visible = false;
     this.guardsT = {};
     this.guardView = null;
+    this.soloGuard = null;
     $('hud-intel').textContent = '';
     audio.droneUpdate(null);
   },
@@ -89,7 +90,7 @@ export const ThiefPrep = {
           if (!this.net) this._setPhase('prep');
         },
       });
-      this.loPanel.setStatus(this.net ? 'The Overseer is choosing too.' : 'Solo practice: no Overseer, no guard.');
+      this.loPanel.setStatus(this.net ? 'The Overseer is choosing too.' : 'Solo practice: one AI guard patrols. Stay quiet and out of sight.');
     } else if (p === 'prep') {
       hideLoadout();
       if (m.loadout) { this.loadout = cleanLoadout('thief', m.loadout); this._applyLoadout(); }
@@ -110,6 +111,7 @@ export const ThiefPrep = {
       audio.droneUpdate(null);
       this.staticFx = 1;
       this.time0 = this.time;
+      if (!this.net) this._soloGuardStart();
       if (from) this._hint(`GO. In through the ${entranceById[this.entrance].name.toLowerCase()}. Out through any open exit.`, 4000);
       this._askLock();
     }
@@ -338,6 +340,46 @@ export const ThiefPrep = {
     G.snaps.push({ ...m, t: performance.now() });
     if (G.snaps.length > 20) G.snaps.shift();
     G.model.group.visible = m.on !== 0;
+  },
+
+  /** Solo practice: an AI guard patrols the building (online, the Overseer runs it). */
+  _soloGuardStart() {
+    this.nav ||= new NavGrid(this.world.colliders);
+    const caught = why => { if (!this.over) this._soloEnd(false, why); };
+    const g = this.soloGuard = new GuardBrain(this.nav, {
+      onDoor: id => {
+        const door = this.world.doors[id];
+        if (door && door.angle < 60) { this.world.setDoorAngle(id, 95); this.doorDirty.add(id); }
+      },
+      onSpotted: () => { this.stats.spotted++; this._hint('SPOTTED — RUN OR HIDE!', 2500); },
+      onCaught: () => caught('The guard caught you.'),
+      onCheckHide: id => {
+        if (this.hidden && this.hidden.id === id && !this.over) { caught('A guard sweeping the room opened your hiding spot.'); return true; }
+        return false;
+      },
+    }, { id: 0, start: 'sec', name: 'GUARD' });
+    this._soloGuardSend = 0;
+    this._soloHear = 0;
+  },
+
+  _updateSoloGuard(dt) {
+    const g = this.soloGuard;
+    if (!g || this.net || this.over) return;
+    const T = { x: this.pos.x, z: this.pos.z, y: this.eye, fl: this.flashOn, hidden: !!this.hidden,
+      moving: this.moving, sprinting: this.sprinting };
+    this._soloHear -= dt;
+    if (this._soloHear <= 0) {
+      this._soloHear = 0.5;
+      const soft = this.has('shoes') ? 0.55 : 1;
+      if (T.sprinting && T.moving) g.hear(T.x, T.z, 9 * soft);
+      else if (T.moving && T.y > 1.3) g.hear(T.x, T.z, 3.2 * soft);
+    }
+    g.update(dt, T, {
+      doorAngles: this._doorAngles(),
+      litRoom: id => !this.blackout && layout.lights.some(l => l.room === id && this.world.lights[l.id]?.on),
+    });
+    this._soloGuardSend -= dt;
+    if (this._soloGuardSend <= 0) { this._soloGuardSend = 0.1; this._guardSnap(g.snapshot()); }
   },
 
   _updateGuardView(dt) {
