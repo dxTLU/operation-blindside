@@ -10,6 +10,7 @@
 import { layout, wallSegments, barSegments, doorHinge, doorDir, DOOR_W, entranceById } from './world.js';
 import { CFG } from './state.js';
 import { THIEF_ITEMS, OVERSEER_ITEMS, LOADOUT_PICKS, DEFAULT_LOADOUT } from './rules.js';
+import { nightClock } from './security.js';
 
 const KEY = 'blindside.match.v1';
 const $ = id => document.getElementById(id);
@@ -38,7 +39,7 @@ export const matchWinner = m => (m.wins.A > CFG.MATCH_ROUNDS / 2 ? 'A' : m.wins.
 // ---------------------------------------------------------------------------
 const BRIEF = {
   thief: [
-    ['YOU ARE THE THIEF', 'Get the loot out through the green EXIT. Security arrives in 6:00 — be gone by then.'],
+    ['YOU ARE THE THIEF', 'Get the loot out through the green EXIT. It’s 01:30; the cleaners come in at 05:00 (6:00 real time) — be gone by then. Trip enough alarms and the police come sooner.'],
     ['THE RING', 'The building is a loop of corridors: every room has two ways round, and every loot room two doors. If the guard is coming, go the other way.'],
     ['PREP: 45 SECONDS', 'Pick 2 items and an entrance. Then drive the scout drone under the doors to find the KEYCARD and the LOOT ROOM (red reader). Cameras can spot it — and the Overseer can kill it.'],
     ['PANIC IS YOUR HEALTH', 'Alarms, blackouts, slamming locks, gas and the guard push it up. Maxed for 7 s = you collapse. Darkness, stillness and hiding calm you down.'],
@@ -47,7 +48,7 @@ const BRIEF = {
     ['STYLE', 'Bonus points for never being spotted, taking the GOLD (it trips a silent alarm) and getting out with 2:00 left.'],
   ],
   overseer: [
-    ['YOU ARE THE OVERSEER', 'Stop the thief. If they’re still inside when security arrives in 6:00, you win.'],
+    ['YOU ARE THE OVERSEER', 'Stop the thief. If they’re still inside when the cleaners arrive at 05:00 (6:00 real time) or the police get there, you win.'],
     ['POWER', 'Every action costs power from one shared meter that recharges. Spend it now — or bank it for the kill.'],
     ['FIND THEM', 'You can’t see the thief. Cameras (turn them, set them sweeping), sensors, TRIPWIRES you place, PING radar and the audio bug are your eyes.'],
     ['BREAK THEM', 'Their STRESS is their health bar. Alarms, blackouts, locks behind them and gas push it up. Hold it at max for 7 s and they collapse.'],
@@ -117,7 +118,9 @@ export function showRoundEnd(o) {
   el.querySelector('p').textContent = `${o.winner === 'thief' ? 'THIEF' : 'OVERSEER'} WINS — ${o.reason}`;
   $('bonuses').innerHTML = sc ? `<div class="bonus-head">${o.winner === 'thief' ? 'THIEF' : 'OVERSEER'} SCORE <b>${sc.total}</b></div>` +
     `<div class="bonus got"><span>WIN</span><b>+${sc.base}</b></div>` +
-    sc.bonuses.map(b => `<div class="bonus ${b.got ? 'got' : ''}"><span>${b.got ? '✔' : '✗'} ${b.label}</span><b>${b.got ? '+' + b.pts : '—'}</b></div>`).join('') : '';
+    sc.bonuses.filter(b => !b.penalty || b.got).map(b => b.penalty
+      ? `<div class="bonus pen"><span>✗ ${b.label}</span><b>${b.pts}</b></div>`
+      : `<div class="bonus ${b.got ? 'got' : ''}"><span>${b.got ? '✔' : '✗'} ${b.label}</span><b>${b.got ? '+' + b.pts : '—'}</b></div>`).join('') : '';
 
   // Stats table
   const S = o.stats || {};
@@ -131,6 +134,7 @@ export function showRoundEnd(o) {
     ['PEAK PANIC', Math.round((S.peakPanic || 0) * 100) + '%'],
   ];
   $('stats').innerHTML = rows.map(([k, v]) => `<div><span>${k}</span><b>${v}</b></div>`).join('');
+  $('debrief').innerHTML = debriefHtml(o);
 
   // Match score
   const m = o.match;
@@ -166,6 +170,37 @@ export function showRoundEnd(o) {
   startReplay($('replay'), o.path || [], o.events || [], o.entrances || ['main']);
 }
 
+// ---------------------------------------------------------------------------
+// Debrief: the night rebuilt as a timeline, plus what the police will review.
+// ---------------------------------------------------------------------------
+const EVENT_LABEL = {
+  seen: 'Seen on CCTV', guard: 'Spotted by a guard', sensor: 'Sensor tripped', noise: 'Noise',
+  loot: 'Loot lifted', key: 'Keycard used', pick: 'Lock forced', gas: 'Room gassed', caught: 'CAUGHT',
+  exit: 'Out of the building', blackout: 'Blackout', sweep: 'Guard sweep', jam: 'Camera jammed', lock: 'Door locked remotely',
+};
+const esc = t => String(t).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+
+export function debriefHtml(o) {
+  const S = o.stats || {}, N = o.night;
+  const evs = (o.events || []).filter(e => e.label || EVENT_LABEL[e.type]);
+  const bad = new Set(['seen', 'guard', 'ident', 'caught', 'dispatch', 'report', 'alert']);
+  // Collapse runs of the same line (e.g. footsteps over and over)
+  const lines = [];
+  for (const e of evs) {
+    const text = e.label || EVENT_LABEL[e.type];
+    const prev = lines[lines.length - 1];
+    if (prev && prev.text === text && e.t - prev.t1 < 8) { prev.n++; prev.t1 = e.t; continue; }
+    lines.push({ t: e.t, t1: e.t, text, n: 1, bad: bad.has(e.type) });
+  }
+  const rows = lines.slice(-60).map(l =>
+    `<div class="${l.bad ? 'db-bad' : ''}"><span class="db-t">${nightClock(l.t)}</span>${esc(l.text)}${l.n > 1 ? ` ×${l.n}` : ''}</div>`).join('');
+  const ev = S.evidence || [];
+  const cctv = `CCTV REVIEW: on camera ${S.spotted ?? 0}× · face ${S.identified ? '<b>CAPTURED</b>' : 'not captured'}` +
+    ` · evidence: ${ev.length ? esc(ev.join(', ')) : 'none found'}` +
+    (N ? ` · building ended ${esc(N.alert)}${N.dispatched ? ', police called' : ''} · thief heat ${N.heat}` : '');
+  return `<div class="db-head">DEBRIEF — THE NIGHT</div><div class="db-cctv">${cctv}</div>${rows || '<div class="dim">A quiet night. Nothing on record.</div>'}`;
+}
+
 /** Update ready / swap indicators (both clients). */
 export function setLobby({ ready, swap }) {
   const t = $('lobby-status');
@@ -193,7 +228,7 @@ function startReplay(canvas, path, events, entrances) {
   const total = path.length ? path[path.length - 1][2] : 1;
   const DUR = 9;   // seconds to play the whole round
   const t0 = performance.now();
-  const color = { seen: '#ff5a5a', sensor: '#ffb84d', noise: '#ffb84d', loot: '#ffd34d', key: '#3dff7a', hide: '#7dd3ff', pick: '#c08cff', gas: '#b4ff4d', caught: '#ff2a2a', exit: '#3dff7a', guard: '#ff8a3d', blackout: '#8888ff', sweep: '#ff8a3d', jam: '#c08cff' };
+  const color = { report: '#ff8a3d', ident: '#ff2a2a', dispatch: '#ff2a2a', shift: '#7dd3ff', truck: '#ffd34d', seen: '#ff5a5a', sensor: '#ffb84d', noise: '#ffb84d', loot: '#ffd34d', key: '#3dff7a', hide: '#7dd3ff', pick: '#c08cff', gas: '#b4ff4d', caught: '#ff2a2a', exit: '#3dff7a', guard: '#ff8a3d', blackout: '#8888ff', sweep: '#ff8a3d', jam: '#c08cff' };
 
   const frame = () => {
     const k = ((performance.now() - t0) / 1000 % (DUR + 2)) / DUR;   // loop with a 2 s hold

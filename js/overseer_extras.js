@@ -20,6 +20,8 @@ import { GuardBrain, buildGuardModel, SWEEP_ROOMS } from './guard.js';
 import { cleanLoadout, scoreRound, DEFAULT_LOADOUT, OVERSEER_ITEMS } from './rules.js';
 import { showLoadout, hideLoadout } from './match.js';
 import { pickBark, speak } from './barks.js';
+import { ROUTINES } from './guard.js';
+import { playerFor } from './match.js';
 
 const mmss = s => `${String(Math.floor(Math.max(0, s) / 60)).padStart(2, '0')}:${String(Math.floor(Math.max(0, s) % 60)).padStart(2, '0')}`;
 const rnd = (a, b) => a + Math.random() * (b - a);
@@ -30,7 +32,7 @@ export const OverseerExtras = {
   // ---------------------------------------------------------------------------
   _makeGuard(i) {
     const g = new GuardBrain(this.nav, {
-      onDoor: id => this._guardOpensDoor(id),
+      onDoor: id => { this.doorGuardT[id] = this.time; this._guardOpensDoor(id); },
       onSpotted: gg => this._spotted(gg.name),
       onCaught: gg => { if (this.over) return; this._guardBark(gg, 'caught'); this._endRound('overseer', 'The guard caught the thief.', 'guard', gg); },
       onCheckHide: (hideId, gg) => {
@@ -43,8 +45,16 @@ export const OverseerExtras = {
         return false;
       },
       onGone: gg => { this.log(`${gg.name} has left the building.`); },
+      onReport: (gg, r) => { if (this.live) this._guardReport(gg, r); },
+      onRoutine: (gg, kind) => {
+        if (!this.live) return;
+        this.log(`${gg.name}: ${{ coffee: 'off for a coffee in the security office', toilet: 'popping to the toilet (locker room)', phone: 'taking a phone call' }[kind]}.`);
+        this._guardBark(gg, kind);
+      },
+      onRoutineEnd: (gg, kind) => { if (this.live) this.log(`${gg.name}: back on patrol (${ROUTINES[kind].label.toLowerCase()} over).`); },
       log: t => this.log(t),
     }, { id: i, start: i ? 'sec' : 'sec', name: i ? 'BACKUP GUARD' : 'GUARD' });
+    if (i) g.noBreaks = true;
     const model = buildGuardModel({ light: true });
     this.scene.add(model.group);
     g.model = model;
@@ -55,7 +65,7 @@ export const OverseerExtras = {
   /** A guard says something: the host speaks it on the radio and sends it to the Thief. */
   _guardBark(g, event, vars = {}) {
     if (!this.live && event !== 'caught') return;
-    const urgent = event === 'chase' || event === 'caught';
+    const urgent = event === 'chase' || event === 'caught' || event.startsWith('report') || ['sorry', 'shiftout', 'shiftin', 'truck'].includes(event);
     if (!urgent && this.time - (g.lastBark ?? -99) < 5) return;
     const line = pickBark(event, vars);
     if (!line) return;
@@ -104,8 +114,8 @@ export const OverseerExtras = {
     this.reinforced = null;
     this.blackoutUsed = false; this.blackoutT = 0;
     this.sweepT = rnd(CFG.SWEEP_EVERY - 10, CFG.SWEEP_EVERY + 10);
-    this.silent = null;             // { t } countdown after the gold is lifted
     this.responded = false;
+    this.silentDone = false;
     this.backupUsed = false; this.backupT = 0;
     this.msensor = { x: sensorById.S5.x, z: sensorById.S5.z, on: false };
     this.camJam = {};
@@ -117,6 +127,7 @@ export const OverseerExtras = {
     this.guards[0].holdRoom = null;
   },
 
+  _thiefPlayer() { return playerFor(this.match, 'thief'); },
   _hasItem(id) { return (this.loadout.overseer || []).includes(id); },
   _thiefHas(id) { return (this.loadout.thief || []).includes(id); },
   get _tripMax() { return CFG.TRIPWIRES_MAX + (this._hasItem('tripwire') ? 1 : 0); },
@@ -276,9 +287,10 @@ export const OverseerExtras = {
     if (!this.live || this.blackoutUsed || !this.spend(CFG.COST.blackout)) return;
     this.blackoutUsed = true;
     this.blackoutT = CFG.BLACKOUT_TIME;
+    this._signal('mains power lost (tamper)', 0.25, { fromOverseer: true });
     this.world.setBlackout(true);
     this.send({ t: MSG.BLACKOUT, on: true });
-    this.log(`BLACKOUT — all power cut for ${CFG.BLACKOUT_TIME} s. Your cameras are blind too.`, 'warn');
+    this.log(`BLACKOUT — all power cut for ${CFG.BLACKOUT_TIME} s. Your cameras are blind; the alarm panel and its sensors run on battery.`, 'warn');
     audio.powerDown(true);
     if (this.thief) this.events.push({ t: this.time, type: 'blackout', x: this.thief.x, z: this.thief.z });
   },
@@ -308,20 +320,19 @@ export const OverseerExtras = {
 
   /** Thief picked up the gold: the vault reports it silently. */
   _silentAlarm() {
-    if (this.silent || this.responded) return;
-    this.silent = { t: CFG.SILENT_ALARM };
-    this.log(`SILENT ALARM — GOLD LIFTED in the ${roomById[this.setup.lootRoom].name}. Security response in ${CFG.SILENT_ALARM} s.`, 'warn');
+    if (this.responded || this.silentDone) return;
+    this.silentDone = true;
+    this.log(`SILENT ALARM — GOLD LIFTED in the ${roomById[this.setup.lootRoom].name}. The monitoring centre has it.`, 'warn');
+    this._signal('vault plinth: gold lifted (silent alarm)', 1);
     audio.klaxon();
     this.banner = 3;
   },
 
   _securityResponds() {
-    this.silent = null;
     this.responded = true;
-    this.timeLeft = Math.min(this.timeLeft, CFG.SECURITY_RESPONSE);
-    this.warned60 = true;
+    this.warned60 = this.timeLeft <= 60;
     this.send({ t: MSG.TIMER, left: Math.round(this.timeLeft), warn: true, response: true });
-    this.log(`SECURITY RESPONDING — on site in ${mmss(this.timeLeft)}. Every guard is hunting.`, 'warn');
+    this.log(`POLICE ON THE WAY — on site in ${mmss(this.timeLeft)}. Every guard is hunting.`, 'warn');
     const L = this.lastSeen || (this.thief && { x: this.thief.x, z: this.thief.z });
     for (const g of this._activeGuards()) if (L && g.state !== 'chase') g.hunt(L.x, L.z);
   },
@@ -379,7 +390,6 @@ export const OverseerExtras = {
       this.sweepT -= dt;
       if (this.sweepT <= 0 && !this._startSweep(null)) this.sweepT = 8;
       // Silent alarm countdown
-      if (this.silent) { this.silent.t -= dt; if (this.silent.t <= 0) this._securityResponds(); }
       // Backup guard leaves after its time
       if (this.backupT > 0) {
         this.backupT -= dt;
@@ -455,7 +465,7 @@ export const OverseerExtras = {
   _score(winner, cause) {
     return scoreRound(winner, {
       spotted: this.stats.spotted, item: this.extractItem, timeLeft: this.timeLeft,
-      powerLeft: this.power, cause,
+      powerLeft: this.power, cause, identified: this.identified, evidence: this.stats.evidence,
     });
   },
 
@@ -530,10 +540,11 @@ export const OverseerExtras = {
       g.fillStyle = color; g.fillText(text, this.cssW / 2, this.cssH - 28);
     };
     if (this.phase === 'prep') banner(`PREP ${Math.ceil(this.phaseLeft)}s — TRIPWIRES ${Math.min(this.prepTrips, this._prepTripMax)}/${this._prepTripMax} FREE · REINFORCE ${this.reinforced ? '✔ ' + this.reinforced : '1 DOOR'}${this.thiefPrepReady ? ' · THIEF READY' : ''}`, '#7dd3ff');
-    else if (this.silent) {
+    else if (this.mc && this.live) {
       const flash = Math.sin(this.time * 10) > 0;
-      banner(`SILENT ALARM — GOLD LIFTED — SECURITY IN ${Math.ceil(this.silent.t)}s`, flash ? '#ff3b3b' : '#ffd34d');
-    } else if (this.responded && this.live) banner(`SECURITY RESPONDING ${mmss(this.timeLeft)}`, '#ff3b3b');
+      const st = this.mc.stage === 'received' ? 'SIGNAL RECEIVED' : 'CALLING KEYHOLDER';
+      banner(`MONITORING CENTRE: ${st} ${Math.ceil(this.mc.t)}s · CONFIDENCE ${Math.min(100, Math.round(this.mc.weight * 100))}%`, flash ? '#ff3b3b' : '#ffd34d');
+    } else if (this.responded && this.live) banner(`POLICE EN ROUTE ${mmss(this.timeLeft)}`, '#ff3b3b');
     else if (this.live) {
       g.font = `${Math.max(9, s * 0.28)}px monospace`; g.fillStyle = 'rgba(255,138,61,0.6)';
       g.fillText(`NEXT SWEEP ~${Math.max(0, Math.ceil(this.sweepT))}s`, this.cssW - 90, this.cssH - 16);

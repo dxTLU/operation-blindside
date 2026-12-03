@@ -20,6 +20,18 @@ export const BARKS = {
   idle:        ['All quiet.', 'Control, nothing to report.', 'Another long night…', 'Hate this place after dark.'],
   caught:      ['Got you!', 'Gotcha. Hands where I can see them!', 'Don’t you move!'],
   backup:      ['Backup on site. Where do you want me?', 'Second unit here.'],
+  // Routines, radio and reports (realism update)
+  checkin:     ['Control, all quiet my end.', 'Copy, control. Nothing to report.', 'Still here. Still bored.', 'Yeah, all good, control.'],
+  sorry:       ['Sorry, control — was on the other line.', 'Yeah, yeah, I’m here. Sorry.', 'Copy, copy. Had my hands full.'],
+  coffee:      ['Grabbing a coffee. Back in five.', 'Control, ten-minute break.', 'Kettle’s calling.'],
+  toilet:      ['Control, two minutes. Nature calls.', 'Back in a sec.'],
+  phone:       ['Hang on, my phone’s going.', 'Hi love… no, still at work.', 'Yeah? What now?'],
+  report_door: ['Control, this door was shut earlier.', 'That door wasn’t like that before…', 'Control, somebody’s moved this door.'],
+  report_loot: ['Control! The plinth is empty! It’s gone!', 'It’s gone — someone’s taken it!'],
+  report_prints: ['Wet footprints. Fresh ones.', 'Control, there are footprints here. Not mine.', 'Someone’s tracked water through here.'],
+  shiftout:    ['That’s me done. Shift change, control.', 'Clocking off. Relief’s on the way.'],
+  shiftin:     ['Relief on site. Right, let’s have a look round.', 'Evening, control. Fresh pair of eyes.'],
+  truck:       ['Copy, heading to the dock for the delivery.', 'Delivery? At this hour? On my way.'],
 };
 
 /** A random line for `event` ({room} is filled in). */

@@ -16,6 +16,7 @@ import { audio } from './audio.js';
 import { MSG, CFG, clamp, lerp, damp } from './state.js';
 import { Lockpick } from './lockpick.js';
 import { showRoundEnd, setLobby, hideRoundEnd, saveMatch, hideLoadout } from './match.js';
+import { Footprints } from './evidence.js';
 
 const $ = id => document.getElementById(id);
 const mmss = s => `${String(Math.floor(Math.max(0, s) / 60)).padStart(2, '0')}:${String(Math.floor(Math.max(0, s) % 60)).padStart(2, '0')}`;
@@ -43,6 +44,10 @@ export const ThiefExtras = {
     this.timeLeft = this.net ? null : CFG.ROUND_TIME;   // solo keeps its own clock
     this.stats = { time: 0, noise: 0, spotted: 0, power: 0, picks: 0, peakPanic: 0 };
     this.path = []; this.events = []; this.pathTimer = 0;
+    this.nightT = 0;
+    this.policeComing = false;
+    if (!this.prints) this.prints = new Footprints(this.scene, this.world.puddles || []);
+    this.prints.clear();
     this.lockpick = new Lockpick({
       onSet: () => audio.pick('set', this._pickPos()),
       onFail: () => {
@@ -161,10 +166,22 @@ export const ThiefExtras = {
         if (roomAt(this.pos.x, this.pos.z)?.id === m.room) this._hint('PING — hold still…', 1500);
         return true;
       }
+      case MSG.NIGHT:
+        if (m.ev === 'clock' && Number.isFinite(m.nt)) this.nightT = m.nt;
+        else if (m.ev === 'truck') {
+          audio.thud(0.5, 45, { x: m.x, y: 1, z: m.z });
+          audio.clank({ x: m.x, y: 1, z: m.z });
+          this._hint('04:00 — a truck is backing up to the loading dock.', 3000);
+        } else if (m.ev === 'ident') {
+          this._hint(`${m.by} got a clear look at your face.`, 3000);
+          this.staticFx = Math.max(this.staticFx, 0.5);
+        }
+        return true;
       case MSG.TIMER:
         this.timeLeft = m.left;
+        if (m.response) this.policeComing = true;
         if (m.warn) {
-          this._hint(m.response ? 'SECURITY RESPONDING — they know. ONE MINUTE. GET OUT.' : 'SECURITY IS ONE MINUTE OUT', 3500);
+          this._hint(m.response ? `POLICE DISPATCHED — on site in ${mmss(m.left)}. GET OUT.` : 'ONE MINUTE TO 05:00 — THE CLEANERS ARE COMING', 3500);
           audio.alarm(2, { x: 0, y: 2, z: -6 });
           if (m.response) this.panic = Math.min(1, this.panic + 0.2);
         }
@@ -509,6 +526,15 @@ export const ThiefExtras = {
       }
     }
 
+    // Wet soles leave footprints (evidence the guards can find)
+    if (this.phase === 'live' && !this.over) {
+      this.nightT += dt;
+      if (this.prints.step(this.pos.x, this.pos.z, this.time, { hidden: !!this.hidden, y: this.pos.y + 1.6 })) {
+        this._hint('Wet shoes — you’re leaving footprints.', 2500);
+      }
+      this.prints.update(this.time);
+    }
+
     // Gas in my room
     if (this.gasRoom && this.gasPhase === 'on') {
       this.gasT = (this.gasT || 0) + dt;
@@ -539,9 +565,9 @@ export const ThiefExtras = {
     if (this.timeLeft !== null) {
       this.timeLeft -= dt;
       const el = $('hud-timer');
-      el.textContent = `SECURITY ETA ${mmss(this.timeLeft)}`;
+      el.textContent = this.policeComing ? `POLICE ETA ${mmss(this.timeLeft)}` : `CLEANERS 05:00 · ${mmss(this.timeLeft)}`;
       el.classList.toggle('urgent', this.timeLeft < 60);
-      if (!this.net && this.timeLeft <= 0) this._soloEnd(false, 'Security arrived.');
+      if (!this.net && this.timeLeft <= 0) this._soloEnd(false, 'The cleaners arrived at 05:00.');
     }
 
     // Stats + replay path

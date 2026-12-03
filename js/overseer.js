@@ -20,6 +20,7 @@ import { MSG, CFG, clamp, lerp, damp, toast } from './state.js';
 import { NavGrid, SWEEP_ROOMS } from './guard.js';
 import { showRoundEnd, setLobby, hideRoundEnd, playerFor, matchWinner, saveMatch, hideLoadout } from './match.js';
 import { OverseerExtras } from './overseer_extras.js';
+import { SecuritySystem, floorLoudness, nightClock, ALERT_NAMES } from './security.js';
 import { makeCharacter, gaitFor } from './characters.js';
 import { FullScreenQuad } from 'three/addons/postprocessing/Pass.js';
 
@@ -107,8 +108,10 @@ export class Overseer {
     this.path = []; this.events = []; this.pathTimer = 0;
     this.banner = 0; this.lastNoiseT = -99;
     this.guards[0].reset();
+    this.guards[0].name = 'GUARD';
     this.guardSend = 0; this.hearTimer = 0;
     this._initExtras();
+    this._initSecurity();
   }
 
   /** NEW ROUND without swapping roles (same page). */
@@ -320,6 +323,7 @@ export class Overseer {
     });
     this.map.addEventListener('mouseleave', () => { this.mouse = null; this.hover = null; });
     document.getElementById('trap-alarm').onclick = () => this.alarm();
+    document.getElementById('trap-verify').onclick = () => this.verifyAlarm();
     document.getElementById('trap-lockdown').onclick = () => this.lockdown();
     document.getElementById('trap-tripwire').onclick = () => {
       this.placing = this.placing === 'trip' ? false : 'trip';
@@ -506,6 +510,7 @@ export class Overseer {
     this.world.alarm.active = 5;
     this.send({ t: MSG.TRAP, id: 'alarm' });
     this.log('ALARM triggered.', 'warn');
+    this._signal('audible alarm set off at the panel', 0.25, { fromOverseer: true });
     audio.blip(180, 0.08, 0.25);
   }
 
@@ -642,20 +647,22 @@ export class Overseer {
         const s0 = layout.sensors.find(x => x.id === m.id);
         const s = s0?.mobile ? (this.msensor.on ? { ...s0, x: this.msensor.x, z: this.msensor.z } : null) : s0;
         const tw = this.tripwires[m.id];
-        if (this.blackoutT > 0 && (s || tw)) break;     // no power, no sensors
+        if (this.blackoutT > 0 && tw && !s) break;     // tripwires are on mains; the alarm panel's sensors run on its battery
         if (s) {
           this.pings.push({ x: s.x, z: s.z, t: this.time, label: s.kind === 'motion' ? 'MOTION' : 'SOUND', color: COL.ping });
           this.log(s.name.replace(':', ' tripped:'), 'warn');
           audio.blip(1500, 0.06, 0.05);
-          this.events.push({ t: this.time, type: 'sensor', x: s.x, z: s.z });
+          this.events.push({ t: this.time, type: 'sensor', x: s.x, z: s.z, label: s.name.replace(':', ' tripped:') });
           this.lastNoiseT = this.time;
+          this._signal(s.name.toLowerCase(), 0.1);
         } else if (tw) {
           const x = (tw.x0 + tw.x1) / 2, z = (tw.z0 + tw.z1) / 2;
           this.pings.push({ x, z, t: this.time, label: 'TRIPWIRE', color: COL.trip });
           this.log(`TRIPWIRE ${tw.id} BROKEN — ${roomAt(x, z)?.name || ''}`, 'warn');
           audio.blip(1700, 0.07, 0.1);
-          this.events.push({ t: this.time, type: 'sensor', x, z });
+          this.events.push({ t: this.time, type: 'sensor', x, z, label: `Tripwire ${tw.id} broken` });
           this.lastNoiseT = this.time;
+          this._signal('tripwire broken', 0.15);
           for (const g of this._activeGuards()) g.hear(x, z, 12);
         } else if (m.kind === 'noise' && Number.isFinite(m.x)) {
           const room = roomAt(m.x, m.z);
@@ -668,7 +675,8 @@ export class Overseer {
           this.log(`Noise: ${what}${room ? ' — ' + room.name : ''}`);
           audio.blip(900, 0.04, 0.05);
           this.stats.noise++;
-          this.events.push({ t: this.time, type: 'noise', x: m.x, z: m.z });
+          if (m.id === 'bottle') this.stats.bottles = (this.stats.bottles || 0) + 1;
+          this.events.push({ t: this.time, type: 'noise', x: m.x, z: m.z, label: what });
           this.lastNoiseT = this.time;
           const r = m.id === 'bottle' || m.id === 'drop' ? 18 : m.id === 'panel' ? 14 : m.id === 'glass' ? 10 : 14;
           for (const g of this._activeGuards()) g.hear(m.x, m.z, r);
@@ -738,13 +746,19 @@ export class Overseer {
     if (winner === 'overseer' && this.view) this.events.push({ t: this.time, type: 'caught', x: this.view.x, z: this.view.z });
     this.stats.time = Math.round(this.time);
     this.stats.power = Math.round(this.stats.power);
+    this.stats.identified = this.identified;
+    this.stats.evidence = this._evidence();
     const score = this._score(winner, cause);
     const m = this.match;
     m.wins[playerFor(m, winner)]++;
+    // Career heat: every successful job makes the next target warier.
+    m.heat ||= { A: 0, B: 0 };
+    if (winner === 'thief') m.heat[playerFor(m, 'thief')] += 1 + (this.identified ? 1 : 0);
     m.points ||= { A: 0, B: 0 };
     m.points[playerFor(m, winner)] += score.total;
     saveMatch(m);
-    this.endMsg = { t: MSG.END, winner, reason, cause, stats: this.stats, path: this.path, events: this.events, match: m, score, entrances: this.setup.entrances,
+    this.endMsg = { t: MSG.END, winner, reason, cause, stats: this.stats, path: this.path, events: this.events.slice(-120), match: m, score, entrances: this.setup.entrances,
+      night: { alert: ALERT_NAMES[this.alertLvl], dispatched: this.dispatched, heat: m.heat[playerFor(m, 'thief')] || 0 },
       guard: byGuard ? { x: +byGuard.x.toFixed(2), z: +byGuard.z.toFixed(2) } : null };
     this.send(this.endMsg);
     this.log(`ROUND OVER — ${winner.toUpperCase()} WINS. ${reason}`, 'warn');
@@ -763,7 +777,7 @@ export class Overseer {
     if (!this.over || !this.lobby.ready.overseer || !this.lobby.ready.thief) return;
     // Both ready: advance the match.
     const m = this.match;
-    if (matchWinner(m)) { m.wins = { A: 0, B: 0 }; m.points = { A: 0, B: 0 }; m.round = 1; } else m.round++;
+    if (matchWinner(m)) { m.wins = { A: 0, B: 0 }; m.points = { A: 0, B: 0 }; m.heat = { A: 0, B: 0 }; m.round = 1; } else m.round++;
     if (this.lobby.swap) m.roles = { A: m.roles.B, B: m.roles.A };
     saveMatch(m);
     if (this.lobby.swap) this.onNextRound?.(m, true);
@@ -774,6 +788,11 @@ export class Overseer {
 
   _spotted(by) {
     this.stats.spotted++;
+    if (this.live) {
+      const guard = !/^CAM/.test(by);
+      this._raiseAlert(guard ? 2 : 1, guard ? `${by} has eyes on an intruder` : 'intruder on camera');
+      this._signal(guard ? `${by} reports an intruder` : 'intruder seen on CCTV', guard ? 0.5 : 0.35);
+    }
     if (this.view) this.events.push({ t: this.time, type: by === 'GUARD' ? 'guard' : 'seen', x: this.view.x, z: this.view.z });
     if (this.time - this.lastSpot > 8) {
       this.banner = 2.6;
@@ -793,7 +812,7 @@ export class Overseer {
     const el = document.getElementById('log');
     const line = document.createElement('div');
     line.className = cls;
-    line.dataset.full = `[${mmss(this.time || 0)}] ${text}`;
+    line.dataset.full = `[${this.phase === 'live' ? nightClock(this.time) : mmss(this.time || 0)}] ${text}`;
     line.dataset.n = '0';
     el.prepend(line);
     while (el.children.length > 60) el.lastChild.remove();
@@ -898,9 +917,10 @@ export class Overseer {
     // ---- Guards (they patrol during prep too, but can't catch anyone yet) ----
     if (running && this.phase !== 'loadout') {
       this.hearTimer -= dt;
-      const soft = this._thiefHas('shoes') ? 0.55 : 1;
+      let soft = this._thiefHas('shoes') ? 0.55 : 1;
       if (V && live && this.hearTimer <= 0) {
         this.hearTimer = 0.5;
+        soft *= floorLoudness(V.x, V.z);          // carpet swallows steps, metal grating rings
         for (const g of this._activeGuards()) {
           if (T.sprinting && T.moving) g.hear(V.x, V.z, 9 * soft);
           else if (T.moving && T.y > 1.3) g.hear(V.x, V.z, 3.2 * soft);
@@ -910,9 +930,11 @@ export class Overseer {
         doorAngles: this.doorAngle,
         litRoom: id => this.blackoutT <= 0 && layout.lights.some(l => l.room === id && this.lights[l.id]),
       };
+      if (live) { ctx.obs = this._observeCtx(); ctx.obs.litRoom = ctx.litRoom; }
       for (const g of this.guards) g.update(dt, V && live ? { ...V, moving: T.moving, sprinting: T.sprinting, fl: T.fl } : null, ctx);
       this._guardChatter(dt);
     }
+    this._updateSecurity(dt, V);
     for (const g of this.guards) g.model.setPose(g.x, g.z, g.yaw, g.walkPhase, g.moving, g.state);
     this.guardSend -= dt;
     if (this.guardSend <= 0) {
@@ -962,8 +984,8 @@ export class Overseer {
       this.timeLeft -= dt;
       this.timerSend -= dt;
       if (this.timerSend <= 0) { this.timerSend = 5; this.send({ t: MSG.TIMER, left: Math.round(this.timeLeft) }); }
-      if (this.timeLeft <= 60 && !this.warned60) { this.warned60 = true; this.log('SECURITY ONE MINUTE OUT.', 'warn'); this.send({ t: MSG.TIMER, left: Math.round(this.timeLeft), warn: true }); }
-      if (this.timeLeft <= 0) this._caught('Security arrived — the thief was still inside.', 'timer');
+      if (this.timeLeft <= 60 && !this.warned60) { this.warned60 = true; this.log('SECURITY ONE MINUTE OUT.', 'warn'); this.send({ t: MSG.TIMER, left: Math.round(this.timeLeft), warn: true, response: this.dispatched }); }
+      if (this.timeLeft <= 0) this._caught(this.dispatched ? 'The police arrived — the thief was still inside.' : 'The cleaners arrived at 05:00 and found the thief still inside.', 'timer');
       // Replay path (2 samples/sec)
       this.pathTimer -= dt;
       if (this.pathTimer <= 0 && V) {
@@ -994,7 +1016,7 @@ export class Overseer {
   /** Header clock, power meter, alert level, stress bar, trap buttons. */
   _updateHud() {
     const $ = id => document.getElementById(id);
-    $('ov-clock').textContent = this.phase === 'loadout' ? 'LOADOUT' : this.phase === 'prep' ? `PREP ${mmss(this.phaseLeft)}` : `SECURITY ETA ${mmss(this.timeLeft)}`;
+    $('ov-clock').textContent = this.phase === 'loadout' ? 'LOADOUT' : this.phase === 'prep' ? `PREP ${mmss(this.phaseLeft)}` : (this.dispatched ? `POLICE ETA ${mmss(this.timeLeft)}` : `CLEANERS IN ${mmss(this.timeLeft)}`);
     $('ov-clock').classList.toggle('urgent', this.phase === 'live' && this.timeLeft < 60);
     $('power-fill').style.width = (this.power / CFG.POWER_MAX * 100).toFixed(1) + '%';
     $('power-val').textContent = Math.floor(this.power);
@@ -1004,11 +1026,15 @@ export class Overseer {
     $('stress-fill').classList.toggle('max', stress >= CFG.COLLAPSE_LEVEL);
     $('stress-val').textContent = this.collapseTime > 0.2 ? `COLLAPSE ${Math.ceil(CFG.COLLAPSE_TIME - this.collapseTime)}s` : Math.round(stress * 100) + '%';
     // Alert level
-    const red = this.seenBy.length > 0 || this.guards.some(g => g.active && g.state === 'chase') || (this.lastSeen && this.time - this.lastSeen.t < 4) || !!this.silent;
+    const red = this.seenBy.length > 0 || this.guards.some(g => g.active && g.state === 'chase') || (this.lastSeen && this.time - this.lastSeen.t < 4) || !!this.mc || this.dispatched;
     const amber = !red && (this.time - this.lastNoiseT < 10 || this.guard.state === 'investigate' || this.blackoutT > 0);
     this.root.classList.toggle('alert-red', red);
     this.root.classList.toggle('alert-amber', amber);
     $('ov-alert').textContent = red ? 'INTRUDER' : amber ? 'SUSPICIOUS' : 'CALM';
+    const lvl = `BUILDING: ${ALERT_NAMES[this.alertLvl || 0]}`;
+    if ($('ov-level').textContent !== lvl) { $('ov-level').textContent = lvl; $('ov-level').dataset.lvl = this.alertLvl || 0; }
+    const nt = this.phase === 'live' ? nightClock(this.time) : nightClock(0);
+    if ($('ov-night').textContent !== nt) $('ov-night').textContent = nt;
     // The Overseer's score is the same music, held back a bit (it's their building).
     if (audio.music && this.phase === 'live' && !this.over) {
       audio.music.start();
@@ -1025,6 +1051,8 @@ export class Overseer {
     const live = this.phase === 'live', prep = this.phase === 'prep';
     const nTrip = Object.keys(this.tripwires).length;
     set('trap-alarm', 'ALARM', C.alarm, !live);
+    const canVerify = live && this.mc && this.lastSeen && this.time - this.lastSeen.t < 20;
+    set('trap-verify', this.dispatched ? 'POLICE EN ROUTE' : 'VERIFY ALARM', C.verify, !canVerify);
     set('trap-lockdown', this.lockdownUsed ? (this.lockdownTime > 0 ? `LOCKDOWN ${Math.ceil(this.lockdownTime)}s` : 'LOCKDOWN USED') : 'LOCKDOWN ×1', C.lockdown, this.lockdownUsed || !live);
     set('trap-blackout', this.blackoutUsed ? (this.blackoutT > 0 ? `BLACKOUT ${Math.ceil(this.blackoutT)}s` : 'BLACKOUT USED') : 'BLACKOUT ×1', C.blackout, this.blackoutUsed || !live);
     set('trap-tripwire', this.placing === 'trip' ? 'CLICK A CORRIDOR…' : prep ? `TRIPWIRE ${Math.min(this.prepTrips, this._prepTripMax)}/${this._prepTripMax} FREE` : `TRIPWIRE ${nTrip}/${this._tripMax}`,
@@ -1283,7 +1311,9 @@ export class Overseer {
     g.strokeStyle = COL.guard; g.lineWidth = 2;
     g.beginPath(); g.moveTo(X(G.x), Z(G.z)); g.lineTo(X(G.x + Math.cos(G.yaw) * 0.8), Z(G.z + Math.sin(G.yaw) * 0.8)); g.stroke();
     g.font = `bold ${Math.max(9, s * 0.26)}px monospace`;
-    g.fillText(`${G.name} · ${G.state.toUpperCase()}${G.id && this.backupT > 0 ? ' ' + Math.ceil(this.backupT) + 's' : ''}`, X(G.x), Z(G.z - 0.75));
+    const what = G.activity ? (G.activity.arrived ? { coffee: 'COFFEE ☕', toilet: 'TOILET', phone: 'ON PHONE' }[G.activity.kind] : `→ ${G.activity.kind.toUpperCase()}`) : G.state.toUpperCase();
+    g.fillText(`${G.name} · ${what}${G.id && this.backupT > 0 ? ' ' + Math.ceil(this.backupT) + 's' : ''}`, X(G.x), Z(G.z - 0.75));
+    if (G.vigilance < 0.6 && this.live) { g.fillStyle = 'rgba(255,138,61,0.55)'; g.fillText('drowsy', X(G.x), Z(G.z + 0.95)); }
     if (G.path.length && G.state !== 'patrol') {
       g.setLineDash([2, 4]); g.strokeStyle = 'rgba(255,138,61,0.5)'; g.lineWidth = 1;
       g.beginPath(); g.moveTo(X(G.x), Z(G.z)); for (const p of G.path) g.lineTo(X(p.x), Z(p.z)); g.stroke(); g.setLineDash([]);
@@ -1370,3 +1400,5 @@ export class Overseer {
 // Phases, prep, drone, blackout, sweeps, silent alarm, backup guard, scoring.
 // (defineProperties, not assign: the mixin has getters.)
 Object.defineProperties(Overseer.prototype, Object.getOwnPropertyDescriptors(OverseerExtras));
+// Alert level, check-ins, monitoring centre, the night's schedule, evidence.
+Object.defineProperties(Overseer.prototype, Object.getOwnPropertyDescriptors(SecuritySystem));

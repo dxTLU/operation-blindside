@@ -1436,6 +1436,7 @@ export function buildWorld(scene, { shadows = true } = {}) {
   const details = buildDetails(scene, layout, { wallSegments, WALL_H, WALL_T, mats: { metalMat, darkMetal }, shadows });
   for (const id of details.faulty) if (world.lights[id]) world.lights[id].faulty = { t: 0, next: 2 + Math.random() * 4 };
   world.exitSignMat = signMat;
+  world.puddles = details.puddles;
 
   // ---- Blackout: every light dies (their on/off state is kept for later) ----
   world.blackout = false;

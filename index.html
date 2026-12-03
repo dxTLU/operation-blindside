@@ -80,7 +80,7 @@
         <li><b>Prep (45 s):</b> 2 free tripwires, <b>reinforce</b> one door (can't be picked), aim cameras, set the guard to <b>ROAM</b> or <b>HOLD</b> a room. If a camera sees the Thief's drone, click it to destroy it.</li>
         <li><b>Loadout (2):</b> +1 tripwire · backup guard for 30 s · movable motion sensor · faster power recharge.</li>
         <li>The guard <b>sweeps</b> a random room every ~60 s (or one you pick, ⚡20) and opens the hiding spots. <b>BLACKOUT</b> (⚡30, once): all lights die for 8 s — your cameras too. Lifting the gold starts a 30 s <b>SILENT ALARM</b>; then security is a minute out.</li>
-        <li>You win if a guard catches them, the gas gets them, they're sealed in a room for 12 s, their <b>STRESS</b> stays maxed for 7 s, or security arrives at 6:00. Bonus: won with ⚡50+ left +30 · won by panic collapse +50.</li>
+        <li>You win if a guard catches them, the gas gets them, they're sealed in a room for 12 s, their <b>STRESS</b> stays maxed for 7 s, or they're still inside at 05:00 (the cleaners) or when the police arrive. Bonus: won with ⚡50+ left +30 · won by panic collapse +50.</li>
       </ul>
       <button class="btn" id="btn-help-close">CLOSE</button>
     </div>
@@ -92,7 +92,7 @@
     <div id="hud-rec"><span class="blink">●</span> REC <span id="hud-mode">NV  IR ON</span></div>
     <div id="hud-time">----</div>
     <div id="hud-batt"><span class="batt"><i></i><i></i><i></i><i></i></span> <span id="hud-batt-pct">NV 100%</span><br><span class="dim-hud">BODYCAM-07</span></div>
-    <div id="hud-timer">SECURITY ETA --:--</div>
+    <div id="hud-timer">CLEANERS 05:00 · --:--</div>
     <div id="hud-inv"></div>
     <div id="hud-intel"></div>
     <div id="crosshair"></div>
@@ -122,6 +122,8 @@
       <button class="btn small-btn" id="btn-ov-settings">SETTINGS</button>
       <span id="ov-status" class="status">OFFLINE</span>
       <span id="ov-alert">CALM</span>
+      <span id="ov-level" data-lvl="0">BUILDING: ROUTINE</span>
+      <span id="ov-night">01:30</span>
       <span id="ov-clock">SECURITY ETA 06:00</span>
     </header>
     <div id="ov-map"><canvas id="blueprint"></canvas><div id="ov-banner">INTRUDER CONFIRMED</div></div>
@@ -133,6 +135,7 @@
         <div class="trap-grid">
           <button class="btn" id="trap-tripwire">TRIPWIRE</button>
           <button class="btn danger" id="trap-alarm">ALARM</button>
+          <button class="btn" id="trap-verify" title="Stand in for the monitoring centre: confirm a recent sighting on video and dispatch the police without waiting for the keyholder">VERIFY ALARM</button>
           <button class="btn danger" id="trap-lockdown">LOCKDOWN ×1</button>
           <button class="btn danger" id="trap-blackout">BLACKOUT ×1</button>
           <button class="btn hidden" id="trap-backup">BACKUP GUARD</button>
@@ -200,6 +203,7 @@
           <div id="match-score"></div>
           <div id="bonuses"></div>
           <div id="stats"></div>
+          <div id="debrief"></div>
         </div>
         <canvas id="replay" width="560" height="230"></canvas>
       </div>
