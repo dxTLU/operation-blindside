@@ -48,6 +48,8 @@ export const MSG = {
   MSENSOR: 'msensor',  // Overseer -> Thief: id, x, z, on — the mobile motion sensor
   // Added in the polish update:
   BARK: 'bark',        // Overseer -> Thief: gi, line, x, z — a guard says something
+  // Added in the realism update:
+  NIGHT: 'night',      // Overseer -> Thief: ev ('clock' nt | 'truck' x,z | 'ident' by | 'police' eta)
 };
 
 // ---- Tuning -----------------------------------------------------------------
@@ -62,6 +64,10 @@ export const CFG = {
   WALK_SPEED: 2.6,
   SPRINT_SPEED: 4.8,
   CROUCH_SPEED: 1.3,
+  CAREFUL_SPEED: 1.1,   // hold X: upright, slow, high steps (over low beams)
+  BEAM_STEP_MAX: 1.8,   // faster than this over a LOW beam breaks it
+  MIRROR_TIME: 3,       // seconds holding E to mirror a beam
+  MIRRORS: 2,
   HEAVY_MULT: 0.6,      // speed multiplier while carrying the gold bar
   PLAYER_RADIUS: 0.3,
   EYE_STAND: 1.65,
@@ -92,7 +98,7 @@ export const CFG = {
   POWER_START: 40,
   POWER_REGEN: 2.2,     // per second (~45 s from empty to full)
   COST: { light: 5, breaker: 15, lock: 10, alarm: 25, gas: 40, lockdown: 60, ping: 20, tripwire: 15, guard: 10,
-    blackout: 30, sweep: 20, backup: 20, sensorMove: 10 },
+    blackout: 30, sweep: 20, backup: 20, sensorMove: 10, verify: 35 },
   LOCK_RECHARGE: 4,     // a single door can't be re-locked for 4 s
   GAS_WARN: 3,          // warning hiss before the gas
   GAS_TIME: 5,          // seconds of gas
@@ -111,8 +117,7 @@ export const CFG = {
   // "Oh no" moments
   SWEEP_EVERY: 60,      // a guard sweeps a random room every ~60 s
   BLACKOUT_TIME: 8,     // once per round: all power off (cameras too)
-  SILENT_ALARM: 30,     // gold lifted -> countdown on the Overseer's screen…
-  SECURITY_RESPONSE: 60, // …then security is at most this far out
+  // (the silent alarm now goes through the monitoring centre: security.js)
   BACKUP_TIME: 30,      // backup guard (Overseer loadout)
   JAM_TIME: 10,         // camera jammer (Thief loadout)
   RECHARGE_BONUS: 1.4,  // Overseer FAST RECHARGE loadout

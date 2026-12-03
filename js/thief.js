@@ -22,6 +22,7 @@ import { settings, onSettings, QUALITY, openSettings, settingsOpen } from './set
 import { ThiefExtras } from './thief_extras.js';
 import { ThiefPrep } from './thief_prep.js';
 import { hideRoundEnd } from './match.js';
+import { floorLoudness, nightClock } from './security.js';
 
 const NV_DRAIN = 1 / 90;      // full battery lasts 90 s of night vision
 const NV_RECHARGE = 1 / 150;  // and takes 150 s to refill in colour mode
@@ -541,7 +542,7 @@ export class Thief {
     this.lastNoise[key] = this.time;
     // broadcast=false: only nearby SOUND sensors can pick it up (footsteps).
     if (broadcast) { this._send({ t: MSG.SENSOR, id: key, kind: 'noise', x: +x.toFixed(2), z: +z.toFixed(2) }); this.stats.noise++; }
-    this.noiseEvents.push({ x, z, t: this.time });
+    this.noiseEvents.push({ x, z, t: this.time, key });
   }
 
   _updateSensors() {
@@ -551,9 +552,21 @@ export class Thief {
       if ((this.sensorCooldown[s.id] || 0) > this.time) continue;
       const d = Math.hypot(this.pos.x - s.x, this.pos.z - s.z);
       let trip = false;
-      if (s.kind === 'motion') trip = !this.hidden && d < s.r && this.moving && !(this.crouching && this.vel.length() < 1.0);
-      else trip = (d < s.r * quiet && this.sprinting && this.moving) ||
-        this.noiseEvents.some(n => Math.hypot(n.x - s.x, n.z - s.z) < s.r);
+      if (s.kind === 'motion') {
+        // A PIR sensor sees heat moving ACROSS its zones far better than
+        // straight towards it: walking directly at one barely registers.
+        if (!this.hidden && d < s.r && this.moving) {
+          const rx = (this.pos.x - s.x) / Math.max(d, 0.01), rz = (this.pos.z - s.z) / Math.max(d, 0.01);
+          const radial = Math.abs(this.vel.x * rx + this.vel.y * rz), across = Math.abs(this.vel.x * rz - this.vel.y * rx);
+          trip = d < 0.7 || across + 0.2 * radial > (this.crouching ? 1.0 : 0.6);
+        }
+      } else {
+        // Acoustic glass-break detector: tuned to the frequency of breaking
+        // glass. A smashed bottle carries far; thuds and footsteps much less.
+        const band = n => n.key === 'bottle' ? 2.2 : n.key === 'glass' ? 1.2 : n.key === 'drop' || n.key === 'panel' ? 1.0 : 0.75;
+        trip = (d < s.r * quiet * 0.8 * floorLoudness(this.pos.x, this.pos.z) && this.sprinting && this.moving) ||
+          this.noiseEvents.some(n => Math.hypot(n.x - s.x, n.z - s.z) < s.r * band(n));
+      }
       if (trip) {
         this.sensorCooldown[s.id] = this.time + 3;
         this._send({ t: MSG.SENSOR, id: s.id });
@@ -818,11 +831,12 @@ export class Thief {
     const crawl = !!crawlAt(this.pos.x, this.pos.z, 0.35);
     if (crawl && !this.hintsShown.crawl) { this.hintsShown.crawl = true; this._hint('ROOF DUCT — crawling. Silent, slow, and no room for the gold.', 3500); }
     this.crouching = !this.hidden && (crawl || this.crouchToggle || !!k.KeyC);
+    this.careful = !this.crouching && !!k.KeyX;      // hold X: slow, deliberate steps
     const canSprint = !this.heavy && !this.exhausted && !this.crouching;
     if (k.ShiftLeft || k.ShiftRight) this.crouchToggle = false; // sprinting stands you up
-    this.sprinting = wantMove && canSprint && !!(k.ShiftLeft || k.ShiftRight) && iz < 0;
+    this.sprinting = wantMove && canSprint && !this.careful && !!(k.ShiftLeft || k.ShiftRight) && iz < 0;
 
-    let speed = this.crouching ? CFG.CROUCH_SPEED : this.sprinting ? CFG.SPRINT_SPEED : CFG.WALK_SPEED;
+    let speed = this.crouching ? CFG.CROUCH_SPEED : this.sprinting ? CFG.SPRINT_SPEED : this.careful ? CFG.CAREFUL_SPEED : CFG.WALK_SPEED;
     if (this.heavy) speed *= CFG.HEAVY_MULT;
     if (this.gasTime > 0) speed *= 0.75;
 
@@ -950,7 +964,7 @@ export class Thief {
         x: +this.pos.x.toFixed(2), y: +this.eye.toFixed(2), z: +this.pos.z.toFixed(2),
         yaw: +this.yaw.toFixed(3), moving: this.moving, sprinting: this.sprinting,
         panic: +this.panic.toFixed(2), fl: this.flashOn && !this.heavy,
-        h: this.hidden ? this.hidden.id : 0, ir: this.mode === 0 ? 1 : 0,
+        h: this.hidden ? this.hidden.id : 0, ir: this.mode === 0 ? 1 : 0, cw: this.careful && this.moving ? 1 : 0,
       });
     }
 
@@ -1085,10 +1099,11 @@ export class Thief {
     this._hudTimer = (this._hudTimer || 0) - dt;
     if (this._hudTimer <= 0) {
       this._hudTimer = 0.25;
+      // Bodycam timestamp: tonight's date and the in-game night clock (01:30 → 05:00).
       const t = new Date();
       const pad = n => String(n).padStart(2, '0');
       document.getElementById('hud-time').textContent =
-        `${t.getFullYear()}-${pad(t.getMonth() + 1)}-${pad(t.getDate())}  ${pad(t.getHours())}:${pad(t.getMinutes())}:${pad(t.getSeconds())}`;
+        `${t.getFullYear()}-${pad(t.getMonth() + 1)}-${pad(t.getDate())}  ${nightClock(this.phase === 'live' ? this.nightT || 0 : 0, true)}`;
     }
 
     // ---- HUD: vision mode + NV battery ----
