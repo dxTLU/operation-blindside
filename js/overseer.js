@@ -22,6 +22,8 @@ import { showRoundEnd, setLobby, hideRoundEnd, playerFor, matchWinner, saveMatch
 import { OverseerExtras } from './overseer_extras.js';
 import { makeCharacter, gaitFor } from './characters.js';
 import { FullScreenQuad } from 'three/addons/postprocessing/Pass.js';
+import { OverseerRealism } from './overseer_realism.js';
+import { SENSOR_DOORS, stepRadius } from './realism.js';
 
 const FEED_W = 160, FEED_H = 120;
 const COL = {
@@ -61,6 +63,7 @@ export class Overseer {
     this.guard = this.guards[0];
     this._initState();
     this._bindUI();
+    this._bindCommandLine();
     new ResizeObserver(() => this._resizeMap()).observe(this.map.parentElement);
     this._resizeMap();
 
@@ -109,6 +112,7 @@ export class Overseer {
     this.guards[0].reset();
     this.guardSend = 0; this.hearTimer = 0;
     this._initExtras();
+    this._initRealism();
   }
 
   /** NEW ROUND without swapping roles (same page). */
@@ -140,7 +144,7 @@ export class Overseer {
       gas: this.gas ? { room: this.gas.room, phase: this.gas.phase } : null,
       phase: this.phase, left: Math.round(this.phaseLeft), loadout: this.loadout.thief, entrance: this.thiefEntrance,
       reinforced: this.reinforced, blackout: this.blackoutT > 0, msensor: this.msensor,
-      droneDead: !!this.drone?.dead,
+      droneDead: !!this.drone?.dead, ...this._realismWelcome(),
     };
   }
 
@@ -232,6 +236,10 @@ export class Overseer {
     };
     this.feeds = layout.cameras.map(mk);
     this.feeds.push(mk({ id: 'G', name: 'GUARD BODYCAM', fov: 75, guard: true }, 3));
+    // Selector for the picture-in-picture slots (bandwidth: two feeds at a time)
+    const sel = document.createElement('div');
+    sel.id = 'ov-camsel';
+    wrap.appendChild(sel);
   }
 
   /** Run the CCTV shader into the offscreen canvas and copy it to a feed. */
@@ -244,18 +252,27 @@ export class Overseer {
     u.uBad.value = (Math.random() * FEED_H) | 0;
     this.renderer.setRenderTarget(null);
     this.feedQuad.render(this.renderer);
+    // Low frame rate + slow sensor = ghosting: the new frame blends over the old.
+    f.ctx.globalAlpha = o.dead || o.clean ? 1 : 0.62;
     f.ctx.drawImage(this.renderer.domElement, 0, 0);
+    f.ctx.globalAlpha = 1;
   }
 
-  _renderFeed(f) {
+  _renderFeed(f, opts = {}) {
     const ctx = f.ctx;
     const c = f.def;
-    const dead = !c.guard && (!this.camOn[c.id] || this.camJam[c.id] || this.blackoutT > 0);
+    const dead = !c.guard && (!this.camOn[c.id] || this.camJam[c.id] || this.blackoutT > 0 || this.camDown?.[c.id] || f.lossT > 0);
     if (dead) {
       this._feedBlit(f, { dead: true });
       ctx.fillStyle = '#000'; ctx.fillRect(25, 50, 110, 20);
       ctx.fillStyle = '#ff5a5a'; ctx.font = 'bold 12px monospace'; ctx.textAlign = 'center';
-      ctx.fillText(this.blackoutT > 0 ? 'NO POWER' : 'NO SIGNAL', 80, 64);
+      ctx.fillText(this.blackoutT > 0 ? 'NO POWER' : f.lossT > 0 ? 'SIGNAL LOSS' : this.camDown?.[c.id] ? 'SWITCH OFFLINE' : 'NO SIGNAL', 80, 64);
+      f.box.classList.remove('tracking');
+      return;
+    }
+    // A spliced line plays a looped recording: the picture from before, a live clock.
+    if (!c.guard && this.camLoop?.[c.id] && f.loopImg && !opts.clean) {
+      ctx.drawImage(f.loopImg, 0, 0);
       f.box.classList.remove('tracking');
       return;
     }
@@ -283,10 +300,12 @@ export class Overseer {
     this.renderer.render(this.scene, f.cam);
     this.proxy.irGlow.visible = false;
     const nv = c.nv;
+    // Monochrome CCTV (the guard's bodycam keeps a faint warm cast).
     this._feedBlit(f, {
-      gain: nv ? 8.0 : c.guard ? 3.0 : 4.0, noise: nv ? 0.27 : 0.13,
-      tint: nv ? [0.55, 1, 0.6] : c.guard ? [1, 0.9, 0.75] : [0.85, 0.92, 1],
+      gain: nv ? 8.0 : c.guard ? 3.0 : 4.0, noise: nv ? 0.27 : 0.16, clean: opts.clean,
+      tint: nv ? [0.62, 0.7, 0.62] : c.guard ? [1, 0.9, 0.75] : [0.8, 0.82, 0.84],
     });
+    if (!c.guard && !opts.clean) this._feedGlare(f);
     if (tracking) { // reticle
       ctx.strokeStyle = '#ff4040'; ctx.lineWidth = 1;
       ctx.strokeRect(60, 40, 40, 40);
@@ -320,7 +339,10 @@ export class Overseer {
     });
     this.map.addEventListener('mouseleave', () => { this.mouse = null; this.hover = null; });
     document.getElementById('trap-alarm').onclick = () => this.alarm();
-    document.getElementById('trap-lockdown').onclick = () => this.lockdown();
+    document.getElementById('trap-lockdown').onclick = () => this.lockdown('west');
+    document.getElementById('trap-lockdown-e').onclick = () => this.lockdown('east');
+    document.getElementById('trap-shift').onclick = () => this.delayShift();
+    document.getElementById('trap-delivery').onclick = () => this.cancelDelivery();
     document.getElementById('trap-tripwire').onclick = () => {
       this.placing = this.placing === 'trip' ? false : 'trip';
       if (this.placing) toast('Click a corridor or doorway to stretch a tripwire across it.', 2500);
@@ -382,7 +404,11 @@ export class Overseer {
       const d = doorById[s.id], locked = this.locks[s.id], cd = this.lockCooldown[s.id];
       const reinf = this.reinforced === s.id;
       title = `${d.id} · ${d.name}`;
-      info = `Deadbolt: <b class="${locked ? 'red' : ''}">${reinf ? 'REINFORCED' : locked ? 'LOCKED' : 'UNLOCKED'}</b> · ${this.doorAngle[s.id] > 3 ? 'OPEN ' + Math.round(this.doorAngle[s.id]) + '°' : 'CLOSED'}` +
+      const K = this.doorKnown?.[s.id], stale = !K || this.time - K.t > 2.5;
+      const pos = SENSOR_DOORS.includes(s.id) ? (this.doorAngle[s.id] > 3 ? 'CONTACT: OPEN' : 'CONTACT: CLOSED')
+        : stale ? `NO CONTACT SENSOR · last seen ${K && K.t ? Math.floor(this.time - K.t) + 's ago' : 'never'}: ${K && K.angle > 3 ? 'open' : 'closed'}`
+          : (K.angle > 3 ? 'OPEN ' + Math.round(K.angle) + '° (on camera)' : 'CLOSED (on camera)');
+      info = `Maglock: <b class="${locked ? 'red' : ''}">${reinf ? 'REINFORCED' : locked ? 'LOCKED' : 'UNLOCKED'}</b> · ${pos}` +
         (d.bars ? ' · steel gate' : '') + (this.world.doors[s.id]?.keycard ? ' · <b>KEYCARD READER</b>' : '');
       if (prep) {
         if (reinf) btns = [['UNDO REINFORCE', 0, () => this.reinforce(s.id, false)]];
@@ -415,23 +441,27 @@ export class Overseer {
         if (SWEEP_ROOMS.includes(s.id)) btns.push(['SWEEP NOW', C.sweep, () => this.sweepNow(s.id), G.state === 'chase' || G.state === 'sweep']);
         if (holdBtn) btns.push(holdBtn);
         if (sensorBtn) btns.push(sensorBtn);
+        if (this.hvac?.[s.id]) btns.push(['HVAC CYCLE', 5, () => this.hvacCycle(s.id)]);
       }
+      const H = this.hvac?.[s.id];
+      if (H) info += `<br>HVAC ${H.temp.toFixed(1)} °C · ΔP ${H.dp.toFixed(1)} Pa`;
     } else if (s.type === 'breaker') {
       const b = layout.breakers.find(x => x.id === s.id);
       const ids = layout.lights.filter(l => l.breaker === b.id).map(l => l.id);
-      const anyOn = ids.some(id => this.lights[id]);
       title = b.name; info = `Feeds ${ids.join(', ')}`;
-      btns = [[anyOn ? 'KILL CIRCUIT' : 'RESTORE CIRCUIT', C.breaker, () => {
+      const on = this.circuit[b.id];
+      info += ` · sensors ${(this._breakerSensors?.(b.id) || []).join(', ')} · circuit ${on ? 'LIVE' : 'DEAD'}`;
+      btns = [[on ? 'KILL CIRCUIT' : 'RESTORE CIRCUIT', C.breaker, () => {
         if (!this.live || this.blackoutT > 0) return;
         if (!this.spend(C.breaker)) return;
-        ids.forEach(id => this.setLight(id, !anyOn, { free: true, quiet: true }));
-        this.log(`${b.name} ${anyOn ? 'KILLED' : 'RESTORED'}`, anyOn ? 'warn' : '');
+        this.setCircuit(b.id, !on);
       }]];
     } else if (s.type === 'camera') {
       const c = layout.cameras.find(x => x.id === s.id), on = this.camOn[s.id];
       title = c.name;
       info = `${c.nv ? 'Night vision — sees IR lamps' : 'Needs light'} · ${this.camJam[s.id] ? '<b class="red">JAMMED</b>' : on ? 'ONLINE' : 'OFFLINE'}${this.camSweep[s.id] ? ' · SWEEPING' : ''}`;
       btns = [
+        [this.watch.includes(s.id) ? 'ON SCREEN ✔' : 'VIEW (PiP)', 0, () => this.watchFeed(s.id), this.watch.includes(s.id)],
         ['◀ TURN', 0, () => this.turnCamera(s.id, -0.22)],
         ['TURN ▶', 0, () => this.turnCamera(s.id, 0.22)],
         [this.camSweep[s.id] ? 'STOP SWEEP' : 'SWEEP', 0, () => this.setSweep(s.id, !this.camSweep[s.id])],
@@ -587,7 +617,9 @@ export class Overseer {
   turnCamera(id, d) {
     const c = layout.cameras.find(x => x.id === id);
     this.camSweep[id] = false;
-    this.camYaw[id] = clamp(this.camYaw[id] + d, c.yaw - c.sweep, c.yaw + c.sweep);
+    // The servo turns at its own pace (see _updateRealism); this sets where to.
+    const from = this.camYawTarget?.[id] ?? this.camYaw[id];
+    this.camYawTarget[id] = clamp(from + d, c.yaw - c.sweep, c.yaw + c.sweep);
   }
 
   /** Start/stop auto-sweep. Starts from the current angle (no jump). */
@@ -601,10 +633,11 @@ export class Overseer {
     const y = +this.camYaw[id].toFixed(3), last = this.camSent[id];
     if (!force && last !== undefined && Math.abs(last - y) < 0.02) return;
     this.camSent[id] = y;
-    this.send({ t: MSG.CAM, id, yaw: y, on: this.camOn[id] });
+    this.send({ t: MSG.CAM, id, yaw: y, on: !!this.camOn[id] && !this.camDown?.[id], w: this.watch?.includes(id) ? 1 : 0 });
   }
 
   _guardOpensDoor(id) {
+    if (this.doorOpener) this.doorOpener[id] = 'staff';
     this.send({ t: MSG.GDOOR, id });
     this.doorTarget[id] = 95;    // optimistic; the Thief confirms
   }
@@ -633,59 +666,37 @@ export class Overseer {
         if (!doorById[m.id]) break;
         this.doorTarget[m.id] = a;
         const wasOpen = this.doorOpenState[m.id];
-        if (!wasOpen && a > 8) { this.doorOpenState[m.id] = true; this.log(`Door ${m.id} opened`); }
-        else if (wasOpen && a < 2) { this.doorOpenState[m.id] = false; this.log(`Door ${m.id} closed`); }
-        break;
-      }
-      case MSG.SENSOR: {
-        if (this.phase !== 'live') break;
-        const s0 = layout.sensors.find(x => x.id === m.id);
-        const s = s0?.mobile ? (this.msensor.on ? { ...s0, x: this.msensor.x, z: this.msensor.z } : null) : s0;
-        const tw = this.tripwires[m.id];
-        if (this.blackoutT > 0 && (s || tw)) break;     // no power, no sensors
-        if (s) {
-          this.pings.push({ x: s.x, z: s.z, t: this.time, label: s.kind === 'motion' ? 'MOTION' : 'SOUND', color: COL.ping });
-          this.log(s.name.replace(':', ' tripped:'), 'warn');
-          audio.blip(1500, 0.06, 0.05);
-          this.events.push({ t: this.time, type: 'sensor', x: s.x, z: s.z });
-          this.lastNoiseT = this.time;
-        } else if (tw) {
-          const x = (tw.x0 + tw.x1) / 2, z = (tw.z0 + tw.z1) / 2;
-          this.pings.push({ x, z, t: this.time, label: 'TRIPWIRE', color: COL.trip });
-          this.log(`TRIPWIRE ${tw.id} BROKEN — ${roomAt(x, z)?.name || ''}`, 'warn');
-          audio.blip(1700, 0.07, 0.1);
-          this.events.push({ t: this.time, type: 'sensor', x, z });
-          this.lastNoiseT = this.time;
-          for (const g of this._activeGuards()) g.hear(x, z, 12);
-        } else if (m.kind === 'noise' && Number.isFinite(m.x)) {
-          const room = roomAt(m.x, m.z);
-          const what = m.id.startsWith('creak') ? `Creak at door ${m.id.split(':')[1]}` :
-            m.id.startsWith('rattle') ? `Handle rattled on ${m.id.split(':')[1]}` :
-            m.id === 'drop' ? 'Heavy impact' : m.id === 'bottle' ? 'Glass breaking' :
-            m.id === 'glass' ? 'Glass crunching underfoot' : m.id === 'panel' ? 'Metal clank (floor panel)' :
-            m.id.startsWith('pick') ? 'Metal scraping (lock?)' : 'Noise';
-          this.pings.push({ x: m.x, z: m.z, t: this.time, label: 'NOISE', color: COL.sensor });
-          this.log(`Noise: ${what}${room ? ' — ' + room.name : ''}`);
-          audio.blip(900, 0.04, 0.05);
-          this.stats.noise++;
-          this.events.push({ t: this.time, type: 'noise', x: m.x, z: m.z });
-          this.lastNoiseT = this.time;
-          const r = m.id === 'bottle' || m.id === 'drop' ? 18 : m.id === 'panel' ? 14 : m.id === 'glass' ? 10 : 14;
-          for (const g of this._activeGuards()) g.hear(m.x, m.z, r);
+        // Only doors with a contact sensor report themselves.
+        const contact = SENSOR_DOORS.includes(m.id);
+        if (!wasOpen && a > 8) {
+          this.doorOpenState[m.id] = true; this.doorOpener[m.id] = 'thief'; this.doorReported[m.id] = false;
+          if (contact && this.phase === 'live') this.log(`CONTACT: ${m.id} ${doorById[m.id].name} opened`, 'warn');
+        } else if (wasOpen && a < 2) {
+          this.doorOpenState[m.id] = false;
+          if (contact && this.phase === 'live') this.log(`CONTACT: ${m.id} ${doorById[m.id].name} closed`, 'sys');
         }
         break;
       }
+      case MSG.SENSOR:
+        this._sensorEvent(m);
+        break;
       case MSG.LOOT: {
         const L = layout.loot.find(l => l.id === m.id);
         if (!L) break;
         this.lootState[m.id] = m.state;
-        if (m.state === 'held') {
-          this.log(`ALERT: ${L.name} REMOVED FROM PLINTH`, 'warn');
-          if (L.heavy) this._silentAlarm();
+        if (m.state === 'held' && L.heavy) {
+          // The gold sits on a weight plate; the documents are just on a desk.
+          this.log(`ALERT: ${L.name} REMOVED FROM PLINTH (weight sensor)`, 'warn');
+          this._silentAlarm();
           const T = this.thief;
           if (T) this.events.push({ t: this.time, type: 'loot', x: T.x, z: T.z });
         }
-        if (m.state === 'dropped') this.log(`${L.name} dropped somewhere.`);
+        if (m.state === 'held' && !L.heavy && !this.missing) {
+          const at = this.setup.docs;
+          this.missing = { id: L.id, x: at[0], z: at[2], room: this.setup.lootRoom, found: false };
+          const T = this.thief;
+          if (T) this.events.push({ t: this.time, type: 'loot', x: T.x, z: T.z });
+        }
         break;
       }
       case MSG.KEYCARD: {
@@ -717,11 +728,53 @@ export class Overseer {
         this._endRound('thief', `The ${this.extractItem === 'gold' ? 'gold' : 'documents'} left by the ${e ? e.name.toLowerCase() : 'exit'}.`, 'extract');
         break;
       }
+      case MSG.TRACE: if (this.phase === 'live') this._onTrace(m); break;
+      case MSG.TAMPER: this._onTamper(m); break;
+      case MSG.SPLICE: this._onSplice(m); break;
       case MSG.READY:
         this.lobby.ready.thief = !!m.ready;
         this._lobbyChanged();
         break;
     }
+  }
+
+  /** A sensor tripped (from the Thief, or from the cat / staff on the host). */
+  _sensorEvent(m) {
+        if (this.phase !== 'live') return;
+        const s0 = layout.sensors.find(x => x.id === m.id);
+        const s = s0?.mobile ? (this.msensor.on ? { ...s0, x: this.msensor.x, z: this.msensor.z } : null) : s0;
+        const tw = this.tripwires[m.id];
+        if (this.blackoutT > 0 && (s || tw)) return;     // no power, no sensors
+        if (s && !this._sensorPowered(s.id)) return;     // its breaker is off
+        if (s) {
+          this.pings.push({ x: s.x, z: s.z, t: this.time, label: s.kind === 'motion' ? 'MOTION' : 'SOUND', color: COL.ping });
+          this.log(s.name.replace(':', ' tripped:'), 'warn');
+          audio.blip(1500, 0.06, 0.05);
+          this.events.push({ t: this.time, type: 'sensor', x: s.x, z: s.z });
+          this.lastNoiseT = this.time;
+        } else if (tw) {
+          const x = (tw.x0 + tw.x1) / 2, z = (tw.z0 + tw.z1) / 2;
+          this.pings.push({ x, z, t: this.time, label: 'TRIPWIRE', color: COL.trip });
+          this.log(`TRIPWIRE ${tw.id} BROKEN — ${roomAt(x, z)?.name || ''}`, 'warn');
+          audio.blip(1700, 0.07, 0.1);
+          this.events.push({ t: this.time, type: 'sensor', x, z });
+          this.lastNoiseT = this.time;
+          for (const g of this._activeGuards()) g.hear(x, z, 12);
+        } else if (m.kind === 'noise' && Number.isFinite(m.x)) {
+          // No microphone pinpoints a noise: the decibel meters in the secure
+          // rooms register a spike (the log names the METER and a signature),
+          // and guards within earshot go to look.
+          const id = m.id;
+          const sig = id.startsWith('creak') ? 'creak (hinge)' : id.startsWith('rattle') ? 'rattle (door hardware)' :
+            id === 'drop' ? 'heavy impact' : id === 'bottle' ? 'glass-break signature' : id === 'glass' ? 'crunching (glass)' :
+            id === 'panel' ? 'metallic clank' : id.startsWith('pick') ? 'metallic scraping' : id === 'steps' ? 'rapid footfall' :
+            id === 'bump' ? 'thump (furniture)' : id === 'vault' ? 'heavy landing' : id === 'clatter' ? 'impact (something fell)' : 'impact';
+          const r = Number.isFinite(m.r) ? m.r : id === 'bottle' || id === 'drop' ? 18 : id === 'panel' ? 14 : id === 'glass' ? 10 : 14;
+          this.stats.noise++;
+          this.events.push({ t: this.time, type: 'noise', x: m.x, z: m.z });
+          this._acoustic(m.x, m.z, r, sig);
+          for (const g of this._activeGuards()) g.hear(m.x, m.z, r);
+        }
   }
 
   // ---------------------------------------------------------------------------
@@ -885,14 +938,13 @@ export class Overseer {
         gait: gaitFor(T.moving ? P.speed : 0, { running: T.sprinting, crouch }), speed: P.speed, crouch,
       });
       P.spot.visible = !!T.fl;
-      for (const c of layout.cameras) if (this._camLive(c.id) && this._camSees(c, V)) this.seenBy.push(c.id);
-      if (this.guards.some(g => g.active && g.sees)) this.seenBy.push('G');
+      this.seenBy = this._cameraWatch(dt, V, T);
       if (this.seenBy.length) {
         if (!wasSeen && this.seenBy.some(id => id !== 'G')) this._spotted('CAM ' + this.seenBy.filter(id => id !== 'G').join(','));
         this.lastSeen = { x: V.x, z: V.z, t: this.time };
       }
-      audio.setInterceptLevel(T.panic || 0, !!T.sprinting);
-      audio.interceptFallbackBreath(dt, T.panic || 0, !!T.sprinting);
+      audio.setInterceptLevel(T.panic || 0, !!T.sprinting, T.ex || 0);
+      audio.interceptFallbackBreath(dt, T.panic || 0, !!T.sprinting, T.ex || 0);
     }
 
     // ---- Guards (they patrol during prep too, but can't catch anyone yet) ----
@@ -902,12 +954,15 @@ export class Overseer {
       if (V && live && this.hearTimer <= 0) {
         this.hearTimer = 0.5;
         for (const g of this._activeGuards()) {
-          if (T.sprinting && T.moving) g.hear(V.x, V.z, 9 * soft);
+          // T.nr = how far the Thief's last footstep carried (floor × speed × shoes × load)
+          if (T.moving && Number.isFinite(T.nr)) { if (T.nr > 2.5) g.hear(V.x, V.z, T.nr); }
+          else if (T.sprinting && T.moving) g.hear(V.x, V.z, 9 * soft);
           else if (T.moving && T.y > 1.3) g.hear(V.x, V.z, 3.2 * soft);
         }
       }
       const ctx = {
-        doorAngles: this.doorAngle,
+        doorAngles: this.doorAngle, locks: this.locks,
+        consp: this.consp?.length || 0,
         litRoom: id => this.blackoutT <= 0 && layout.lights.some(l => l.room === id && this.lights[l.id]),
       };
       for (const g of this.guards) g.update(dt, V && live ? { ...V, moving: T.moving, sprinting: T.sprinting, fl: T.fl } : null, ctx);
@@ -981,12 +1036,16 @@ export class Overseer {
 
     // ---- Feeds (~2 fps each, staggered) ----
     for (const f of this.feeds) {
+      // Only the picture-in-picture feeds are streamed (bandwidth): ~4 fps.
+      const onScreen = this.watch.includes(f.def.guard ? 'G' : f.def.id);
       f.next -= dt;
-      if (f.next <= 0) { f.next = 0.33; this._renderFeed(f); }   // ~3 fps each: CCTV, not cinema
+      if (f.lossT > 0) f.lossT -= dt;
+      if (f.next <= 0 && onScreen) { f.next = f.def.guard ? 0.4 : 0.25; this._renderFeed(f); }
       f.box.classList.toggle('seen', this.seenBy.includes(f.def.id) || (f.def.guard && this.guard.state === 'chase'));
       f.box.classList.toggle('jammed', !f.def.guard && (!!this.camJam[f.def.id] || this.blackoutT > 0));
       f.box.classList.toggle('selected', this.selected?.type === 'camera' && this.selected.id === f.def.id);
     }
+    this._updateRealism(dt);
     this.world.update(dt, this.time);
     this.banner = Math.max(0, this.banner - dt);
   }
@@ -1025,7 +1084,12 @@ export class Overseer {
     const live = this.phase === 'live', prep = this.phase === 'prep';
     const nTrip = Object.keys(this.tripwires).length;
     set('trap-alarm', 'ALARM', C.alarm, !live);
-    set('trap-lockdown', this.lockdownUsed ? (this.lockdownTime > 0 ? `LOCKDOWN ${Math.ceil(this.lockdownTime)}s` : 'LOCKDOWN USED') : 'LOCKDOWN ×1', C.lockdown, this.lockdownUsed || !live);
+    const ldl = w => this.lockdownUsed ? (this.lockdownTime > 0 && this.lockSector === w ? `LOCKDOWN ${Math.ceil(this.lockdownTime)}s` : 'LOCKDOWN USED') : `LOCKDOWN ${w.toUpperCase()}`;
+    set('trap-lockdown', ldl('west'), C.lockdown, this.lockdownUsed || !live);
+    set('trap-lockdown-e', ldl('east'), C.lockdown, this.lockdownUsed || !live);
+    const sh = this.sched?.find(r => r.id === 'shift'), dl = this.sched?.find(r => r.id === 'delivery');
+    set('trap-shift', sh?.delayed ? 'SHIFT DELAYED' : 'DELAY SHIFT', 15, !live || !sh || sh.started || sh.delayed);
+    set('trap-delivery', this.deliveryCancelled ? 'NO DELIVERY' : 'CANCEL DELIVERY', 10, !live || !dl || dl.started || this.deliveryCancelled);
     set('trap-blackout', this.blackoutUsed ? (this.blackoutT > 0 ? `BLACKOUT ${Math.ceil(this.blackoutT)}s` : 'BLACKOUT USED') : 'BLACKOUT ×1', C.blackout, this.blackoutUsed || !live);
     set('trap-tripwire', this.placing === 'trip' ? 'CLICK A CORRIDOR…' : prep ? `TRIPWIRE ${Math.min(this.prepTrips, this._prepTripMax)}/${this._prepTripMax} FREE` : `TRIPWIRE ${nTrip}/${this._tripMax}`,
       prep ? 0 : C.tripwire, this.phase === 'loadout' || (prep && this.prepTrips >= this._prepTripMax));
@@ -1068,12 +1132,13 @@ export class Overseer {
    * be visible: lit room, their flashlight, or (NV cameras) close range in the
    * dark / their infrared lamp at any range. Hidden = never.
    */
-  _camLive(id) { return this.camOn[id] && !this.camJam[id] && this.blackoutT <= 0; }
+  _camLive(id) { return this.camOn[id] && !this.camJam[id] && this.blackoutT <= 0 && !this.camDown?.[id] && !this.camLoop?.[id]; }
 
   _camSees(c, T) {
     if (T.hidden) return false;
     const dx = T.x - c.x, dz = T.z - c.z, d = Math.hypot(dx, dz);
     if (d > c.range) return false;
+    if (d < (T.y < 1.3 ? 2.0 : 1.5)) return false;    // right under the mount: blind spot
     let diff = Math.atan2(dz, dx) - this.camYaw[c.id];
     diff = Math.atan2(Math.sin(diff), Math.cos(diff));
     if (Math.abs(diff) > THREE.MathUtils.degToRad(c.fov / 2)) return false;
@@ -1209,9 +1274,12 @@ export class Overseer {
     for (const s0 of layout.sensors) {
       if (s0.mobile && !this.msensor.on) continue;
       const se = s0.mobile ? { ...s0, x: this.msensor.x, z: this.msensor.z } : s0;
-      g.strokeStyle = 'rgba(255,184,77,0.35)'; g.setLineDash([2, 4]);
+      const dead = !this._sensorPowered(s0.id) || this.blackoutT > 0;
+      g.strokeStyle = dead ? 'rgba(120,120,120,0.35)' : 'rgba(255,184,77,0.35)'; g.setLineDash([2, 4]);
       g.beginPath(); g.arc(X(se.x), Z(se.z), se.r * s, 0, Math.PI * 2); g.stroke(); g.setLineDash([]);
-      g.fillStyle = COL.sensor;
+      g.fillStyle = dead ? '#666' : COL.sensor;
+      g.font = `${Math.max(8, s * 0.24)}px monospace`;
+      g.fillText(s0.id + (dead ? ' ✕' : ''), X(se.x), Z(se.z + 0.45));
       g.beginPath(); g.arc(X(se.x), Z(se.z), 0.15 * s, 0, Math.PI * 2); g.fill();
     }
     // Tripwires
@@ -1257,15 +1325,15 @@ export class Overseer {
       const a = this.doorAngle[d.id], locked = this.locks[d.id];
       const h = doorHinge(d), dir = doorDir(d, a);
       const reinf = this.reinforced === d.id;
-      g.strokeStyle = reinf ? '#ff9a3d' : locked ? COL.locked : COL.door; g.lineWidth = Math.max(2, s * (reinf ? 0.22 : 0.12));
+      g.lineWidth = Math.max(2, s * (reinf ? 0.22 : 0.12));
       if (d.bars) g.setLineDash([3, 2]);
-      g.beginPath(); g.moveTo(X(h.x), Z(h.z)); g.lineTo(X(h.x + dir.x * DOOR_W), Z(h.z + dir.z * DOOR_W)); g.stroke();
+      const stale = this._drawDoorKnown(g, d, X, Z, s, reinf ? '#ff9a3d' : locked ? COL.locked : COL.door);
       g.setLineDash([]);
       g.font = `${Math.max(9, s * 0.28)}px monospace`;
       g.fillStyle = reinf ? '#ff9a3d' : locked ? COL.locked : COL.door;
       if (this.world.doors[d.id]?.keycard) { g.fillStyle = '#ff4d4d'; g.fillRect(X(d.x) - 3, Z(d.z) - 3, 6, 6); g.fillStyle = locked ? COL.locked : COL.door; }
       const off = d.axis === 'x' ? { x: 0, z: -0.55 } : { x: 0.6, z: -0.6 };
-      g.fillText(d.id + (reinf ? ' ▣' : locked ? ' ⊠' : ''), X(d.x + off.x), Z(d.z + off.z));
+      g.fillText(d.id + (reinf ? ' ▣' : locked ? ' ⊠' : '') + (stale && !locked ? ' ?' : ''), X(d.x + off.x), Z(d.z + off.z));
       if (this.lockCooldown[d.id] > 0) {
         g.fillStyle = 'rgba(255,77,77,0.6)';
         g.fillText(Math.ceil(this.lockCooldown[d.id]) + 's', X(d.x - off.x), Z(d.z - off.z + 0.1));
@@ -1306,26 +1374,9 @@ export class Overseer {
       g.globalAlpha = 1; g.lineWidth = 1;
     }
 
-    // Thief: ONLY when a camera or the guard sees them
-    const T = this.view;
-    if (T && this.seenBy.length) {
-      const pulse = 0.6 + 0.4 * Math.sin(this.time * 10);
-      g.fillStyle = COL.thief; g.globalAlpha = pulse;
-      g.beginPath(); g.arc(X(T.x), Z(T.z), 0.3 * s, 0, Math.PI * 2); g.fill();
-      g.globalAlpha = 1; g.strokeStyle = COL.thief; g.lineWidth = 2;
-      g.beginPath(); g.moveTo(X(T.x), Z(T.z));
-      g.lineTo(X(T.x - Math.sin(T.yaw) * 0.9), Z(T.z - Math.cos(T.yaw) * 0.9)); g.stroke();
-      g.font = `bold ${Math.max(9, s * 0.3)}px monospace`;
-      g.fillText('INTRUDER', X(T.x), Z(T.z - 0.7));
-      g.lineWidth = 1;
-    } else if (this.lastSeen && this.time - this.lastSeen.t < 8) {
-      const k = (this.time - this.lastSeen.t) / 8;
-      g.globalAlpha = 1 - k; g.strokeStyle = COL.thief; g.setLineDash([3, 3]);
-      g.beginPath(); g.arc(X(this.lastSeen.x), Z(this.lastSeen.z), 0.4 * s, 0, Math.PI * 2); g.stroke();
-      g.setLineDash([]); g.fillStyle = COL.thief; g.font = `${Math.max(9, s * 0.26)}px monospace`;
-      g.fillText(`LAST SEEN ${Math.floor(this.time - this.lastSeen.t)}s`, X(this.lastSeen.x), Z(this.lastSeen.z - 0.75));
-      g.globalAlpha = 1;
-    }
+    // No Thief marker: this is a building-management terminal. Camera nodes,
+    // sensor nodes and radio reports say WHERE something is, never a dot.
+    this._drawRealism(g, X, Z, s);
 
     // Selection / hover highlight (point objects)
     const hl = (sel, color) => {
@@ -1370,3 +1421,5 @@ export class Overseer {
 // Phases, prep, drone, blackout, sweeps, silent alarm, backup guard, scoring.
 // (defineProperties, not assign: the mixin has getters.)
 Object.defineProperties(Overseer.prototype, Object.getOwnPropertyDescriptors(OverseerExtras));
+// The SCADA/BMS layer: PiP feeds, radio lag, NPCs, HVAC, dB meters, evidence, commands.
+Object.defineProperties(Overseer.prototype, Object.getOwnPropertyDescriptors(OverseerRealism));

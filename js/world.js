@@ -52,20 +52,20 @@ export const layout = {
   // edges. corridor = part of the ring (open ends, never "sealed").
   // crawl = crouch-only, the guard can't go in.
   rooms: [
-    { id: 'entry',   name: 'ENTRY / MAIN DOOR', x0: 0,  z0: 0,  x1: 8,  z1: 8,  reverb: 'small',    floor: 'concrete' },
-    { id: 'corrN',   name: 'NORTH CORRIDOR',    x0: 8,  z0: 0,  x1: 40, z1: 4,  reverb: 'corridor', floor: 'concrete', corridor: true },
+    { id: 'entry',   name: 'ENTRY / MAIN DOOR', x0: 0,  z0: 0,  x1: 8,  z1: 8,  reverb: 'small',    floor: 'gravel' },
+    { id: 'corrN',   name: 'NORTH CORRIDOR',    x0: 8,  z0: 0,  x1: 40, z1: 4,  reverb: 'corridor', floor: 'linoleum', corridor: true },
     { id: 'corrW',   name: 'WEST CORRIDOR',     x0: 8,  z0: 4,  x1: 12, z1: 24, reverb: 'corridor', floor: 'concrete', corridor: true },
-    { id: 'corrS',   name: 'SOUTH CORRIDOR',    x0: 8,  z0: 24, x1: 40, z1: 28, reverb: 'corridor', floor: 'concrete', corridor: true },
+    { id: 'corrS',   name: 'SOUTH CORRIDOR',    x0: 8,  z0: 24, x1: 40, z1: 28, reverb: 'corridor', floor: 'linoleum', corridor: true },
     { id: 'corrE',   name: 'EAST CORRIDOR',     x0: 36, z0: 4,  x1: 40, z1: 24, reverb: 'corridor', floor: 'concrete', corridor: true },
     { id: 'offices', name: 'OFFICES',           x0: 12, z0: 4,  x1: 24, z1: 14, reverb: 'small',    floor: 'carpet' },
-    { id: 'sec',     name: 'SECURITY OFFICE',   x0: 24, z0: 4,  x1: 36, z1: 12, reverb: 'small',    floor: 'tile' },
+    { id: 'sec',     name: 'SECURITY OFFICE',   x0: 24, z0: 4,  x1: 36, z1: 12, reverb: 'small',    floor: 'hardwood' },
     { id: 'server',  name: 'SERVER ROOM',       x0: 12, z0: 14, x1: 24, z1: 24, reverb: 'dead',     floor: 'metal' },
     { id: 'storage', name: 'STORAGE',           x0: 24, z0: 12, x1: 36, z1: 24, reverb: 'large',    floor: 'concrete' },
     { id: 'plant',   name: 'PLANT ROOM',        x0: 40, z0: 0,  x1: 48, z1: 8,  reverb: 'small',    floor: 'metal' },
     { id: 'vault',   name: 'VAULT',             x0: 40, z0: 8,  x1: 48, z1: 20, reverb: 'large',    floor: 'concrete' },
-    { id: 'dock',    name: 'LOADING DOCK',      x0: 40, z0: 20, x1: 48, z1: 30, reverb: 'large',    floor: 'concrete' },
+    { id: 'dock',    name: 'LOADING DOCK',      x0: 40, z0: 20, x1: 48, z1: 30, reverb: 'large',    floor: 'gravel' },
     { id: 'lockers', name: 'LOCKER ROOM',       x0: 0,  z0: 8,  x1: 8,  z1: 18, reverb: 'small',    floor: 'tile' },
-    { id: 'janitor', name: 'JANITOR',           x0: 0,  z0: 18, x1: 8,  z1: 28, reverb: 'small',    floor: 'concrete' },
+    { id: 'janitor', name: 'JANITOR',           x0: 0,  z0: 18, x1: 8,  z1: 28, reverb: 'small',    floor: 'linoleum' },
     { id: 'duct',    name: 'ROOF DUCT',         x0: 3,  z0: 28, x1: 18, z1: 29.6, reverb: 'dead',   floor: 'metal', crawl: true },
   ],
 
@@ -150,6 +150,16 @@ export const layout = {
     { id: 'C3', name: 'CAM 3 // VAULT (NV)',      x: 47.6, y: 2.9, z: 8.4,  yaw: 2.2,          fov: 75, range: 13, nv: true, nvRange: 6, sweep: 0.5 },
     { id: 'C4', name: 'CAM 4 // LOADING DOCK',    x: 47.6, y: 2.9, z: 29.6, yaw: -2.0,         fov: 80, range: 14, nv: false, sweep: 0.5 },
     { id: 'C5', name: 'CAM 5 // SOUTH CORRIDOR',  x: 8.4,  y: 2.9, z: 27.6, yaw: -0.1,         fov: 60, range: 22, nv: false, sweep: 0.5 },
+  ],
+
+  // CCTV junction boxes (one per camera line). The Thief can unscrew one and
+  // splice a loop into the feed. face = direction the box faces (map yaw).
+  junctions: [
+    { cam: 'C1', x: 9.6,   z: 0.17,  face: Math.PI / 2 },
+    { cam: 'C2', x: 39.83, z: 6.2,   face: Math.PI },
+    { cam: 'C3', x: 39.83, z: 9.4,   face: Math.PI },
+    { cam: 'C4', x: 45.2,  z: 29.83, face: -Math.PI / 2 },
+    { cam: 'C5', x: 9.6,   z: 27.83, face: -Math.PI / 2 },
   ],
 
   // Sensors: 'motion' trips when the thief moves inside the radius,
@@ -759,6 +769,12 @@ export function buildWorld(scene, { shadows = true } = {}) {
     tile: surfaceMat(makeConcreteTexture(256, { base: 120, drips: false, panel: 32, grid: true, noise: 18, blotches: 10, rough: [0.25, 0.7], bump: 4 })),
     metal: surfaceMat(makeConcreteTexture(256, { base: 60, drips: false, panel: 64, grid: true, tread: true, tint: [0.95, 1, 1.08], rough: [0.3, 0.6], bump: 6 }), { extra: { metalness: 0.5 } }),
     carpet: surfaceMat(makeConcreteTexture(256, { base: 55, drips: false, panel: 256, noise: 60, blotches: 15, tint: [0.75, 0.85, 1.1], rough: [0.9, 1], bump: 1.5 }), { normal: 0.5 }),
+    // Grit and gravel tracked in from outside: loud underfoot.
+    gravel: surfaceMat(makeConcreteTexture(256, { base: 80, drips: false, panel: 256, noise: 120, blotches: 60, tint: [1.0, 0.95, 0.88], rough: [0.85, 1], bump: 7 })),
+    // Varnished boards: long planks, a little gloss.
+    hardwood: surfaceMat(makeConcreteTexture(256, { base: 78, drips: false, panel: 32, lineWidth: 2, noise: 22, blotches: 10, tint: [1.0, 0.74, 0.5], rough: [0.35, 0.7], bump: 3 })),
+    // Sheet linoleum: smooth, faintly speckled, squeaks under rubber soles.
+    linoleum: surfaceMat(makeConcreteTexture(256, { base: 98, drips: false, panel: 256, noise: 16, blotches: 6, tint: [0.92, 1.0, 0.94], rough: [0.3, 0.55], bump: 0.8 })),
   };
 
   const cast = (m, castS = true, recv = true) => {
@@ -966,6 +982,7 @@ export function buildWorld(scene, { shadows = true } = {}) {
   const camLensGeo = new THREE.CylinderGeometry(0.06, 0.06, 0.05, 12);
   const camLedMat = new THREE.MeshBasicMaterial({ color: 0xff0000 });
   world.camLedMat = camLedMat;
+  world.camLeds = {};
   world.camGroups = {};
   for (const c of layout.cameras) {
     const g = new THREE.Group();
@@ -977,10 +994,42 @@ export function buildWorld(scene, { shadows = true } = {}) {
     const body = new THREE.Mesh(camBodyGeo, darkMetal); body.userData.camId = c.id; g.add(body);
     const lens = new THREE.Mesh(camLensGeo, metalMat);
     lens.rotation.x = Math.PI / 2; lens.position.z = 0.22; g.add(lens);
-    const led = new THREE.Mesh(new THREE.SphereGeometry(0.02, 6, 6), camLedMat);
+    // Each camera has its own status LED: a slow blink idle, SOLID while a
+    // monitor in the control room is actually showing this feed.
+    const ledMat = camLedMat.clone();
+    const led = new THREE.Mesh(new THREE.SphereGeometry(0.02, 6, 6), ledMat);
     led.position.set(0.06, 0.06, 0.2); g.add(led);
+    world.camLeds[c.id] = ledMat;
     scene.add(g);
   }
+  world.camWatched = {};
+  world.setCameraWatched = (id, on) => { world.camWatched[id] = !!on; };
+
+  // ---- CCTV junction boxes: one per camera line, at hand height ----
+  world.junctions = {};
+  const jbMat = new THREE.MeshStandardMaterial({ color: 0x5c6266, roughness: 0.5, metalness: 0.5 });
+  const jbOpenMat = new THREE.MeshStandardMaterial({ color: 0x1a1d1f, roughness: 0.8, emissive: 0x002200 });
+  for (const j of layout.junctions) {
+    const g = new THREE.Group();
+    const box = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.42, 0.12), jbMat);
+    const lid = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.4, 0.02), jbMat);
+    lid.position.z = 0.07;
+    const tag = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.04, 0.005), new THREE.MeshStandardMaterial({ color: 0xffd34d, emissive: 0x221800 }));
+    tag.position.set(0, 0.15, 0.082);
+    g.add(box, lid, tag);
+    g.position.set(j.x, 1.25, j.z);
+    g.rotation.y = Math.PI / 2 - j.face;
+    scene.add(g);
+    world.junctions[j.cam] = { group: g, lid, box, def: j };
+  }
+  /** Lid off (spliced) or back on. */
+  world.setJunctionOpen = (cam, open) => {
+    const J = world.junctions[cam];
+    if (!J) return;
+    J.lid.position.set(open ? 0.2 : 0, open ? -0.05 : 0, open ? 0.12 : 0.07);
+    J.lid.rotation.y = open ? 1.2 : 0;
+    J.box.material = open ? jbOpenMat : jbMat;
+  };
   /** Turn a security camera (map yaw, radians). */
   world.setCameraYaw = (id, yaw) => {
     const g = world.camGroups[id];
@@ -1432,6 +1481,92 @@ export function buildWorld(scene, { shadows = true } = {}) {
     }
   };
 
+  // ---- Forensic traces: footprints (mud from outside) and scuffs (dust) ----
+  // One instanced mesh; each trace is a small sole-shaped decal on the floor.
+  const soleTex = (() => {
+    const c = document.createElement('canvas'); c.width = 32; c.height = 64;
+    const g = c.getContext('2d'); g.fillStyle = '#fff';
+    g.beginPath(); g.ellipse(16, 20, 11, 17, 0, 0, Math.PI * 2); g.fill();      // forefoot
+    g.beginPath(); g.ellipse(16, 50, 8, 11, 0, 0, Math.PI * 2); g.fill();       // heel
+    g.globalCompositeOperation = 'destination-out';
+    for (let y = 8; y < 60; y += 6) g.fillRect(4, y, 24, 2);                    // tread
+    const t = new THREE.CanvasTexture(c); return t;
+  })();
+  const TRACE_MAX = 200;
+  const traceMesh = new THREE.InstancedMesh(new THREE.PlaneGeometry(0.11, 0.27),
+    new THREE.MeshStandardMaterial({ color: 0xffffff, alphaMap: soleTex, transparent: true, depthWrite: false, roughness: 0.95,
+      polygonOffset: true, polygonOffsetFactor: -2 }), TRACE_MAX);
+  traceMesh.count = 0; traceMesh.frustumCulled = false; traceMesh.receiveShadow = shadows;
+  scene.add(traceMesh);
+  world.traces = [];
+  const tObj = new THREE.Object3D(), tCol = new THREE.Color();
+  /** t: { k: 'print' | 'scuff', x, z, yaw (thief yaw), a (0..1 strength), side (±1) } */
+  world.addTrace = (t) => {
+    if (world.traces.length >= TRACE_MAX) world.traces.shift();
+    world.traces.push(t);
+    world._rebuildTraces();
+  };
+  world._rebuildTraces = () => {
+    traceMesh.count = world.traces.length;
+    world.traces.forEach((t, i) => {
+      const side = t.side || 1;
+      tObj.position.set(t.x + Math.cos(t.yaw) * 0.09 * side, 0.012, t.z - Math.sin(t.yaw) * 0.09 * side);
+      tObj.rotation.set(-Math.PI / 2, 0, t.yaw);
+      tObj.updateMatrix();
+      traceMesh.setMatrixAt(i, tObj.matrix);
+      // Mud: dark brown, fading as the boots dry. Dust: pale scuffs.
+      if (t.k === 'scuff') tCol.setRGB(0.55, 0.52, 0.46).multiplyScalar(0.6 + 0.4 * t.a);
+      else tCol.setRGB(0.16, 0.1, 0.05).lerp(new THREE.Color(0.32, 0.31, 0.3), 1 - t.a);
+      traceMesh.setColorAt(i, tCol);
+    });
+    traceMesh.instanceMatrix.needsUpdate = true;
+    if (traceMesh.instanceColor) traceMesh.instanceColor.needsUpdate = true;
+  };
+  world.clearTraces = () => { world.traces = []; traceMesh.count = 0; };
+
+  // ---- Light switches (inside each lit room, by its first door) + breaker panels ----
+  world.switchMeshes = {};
+  const plateMat = new THREE.MeshStandardMaterial({ color: 0xd8d4c8, roughness: 0.6, emissive: 0x111111 });
+  const rockerOn = new THREE.MeshStandardMaterial({ color: 0x223322, emissive: 0x33ff66, emissiveIntensity: 0.4 });
+  const rockerOff = new THREE.MeshStandardMaterial({ color: 0x221111, emissive: 0xff3322, emissiveIntensity: 0.2 });
+  world.addSwitches = (list) => {
+    for (const s of list) {
+      const g = new THREE.Group();
+      const plate = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.12, 0.02), plateMat);
+      const rocker = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.05, 0.02), rockerOn);
+      rocker.position.z = 0.015;
+      g.add(plate, rocker);
+      g.position.set(s.x, 1.3, s.z);
+      g.rotation.y = Math.PI / 2 - s.face;
+      scene.add(g);
+      world.switchMeshes[s.id] = { group: g, rocker, def: s };
+    }
+  };
+  world.panelMeshes = {};
+  for (const b of layout.breakers) {
+    const g = new THREE.Group();
+    const box = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.6, 0.45), darkMetal);
+    const lbl = new THREE.Mesh(new THREE.BoxGeometry(0.01, 0.06, 0.2), new THREE.MeshStandardMaterial({ color: 0xffd34d, emissive: 0x332200 }));
+    lbl.position.set(0.065, 0.22, 0);
+    const lever = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.12, 0.04), rockerOn);
+    lever.position.set(0.08, -0.02, 0);
+    g.add(box, lbl, lever);
+    g.position.set(24.21, 1.45, b.z);
+    scene.add(g);
+    world.panelMeshes[b.id] = { group: g, lever };
+  }
+  /** Rockers follow the light state; panel levers follow the circuit. */
+  const refreshSwitches = () => {
+    for (const id in world.switchMeshes) {
+      const S = world.switchMeshes[id], l = world.lights[S.def.light];
+      S.rocker.material = l && l.on ? rockerOn : rockerOff;
+    }
+  };
+  world.setCircuit = (id, on) => {
+    const P = world.panelMeshes[id];
+    if (P) { P.lever.material = on ? rockerOn : rockerOff; P.lever.position.y = on ? -0.02 : -0.1; }
+  };
+
   // ---- Set dressing (no gameplay effect) ----
   const details = buildDetails(scene, layout, { wallSegments, WALL_H, WALL_T, mats: { metalMat, darkMetal }, shadows });
   for (const id of details.faulty) if (world.lights[id]) world.lights[id].faulty = { t: 0, next: 2 + Math.random() * 4 };
@@ -1478,9 +1613,14 @@ export function buildWorld(scene, { shadows = true } = {}) {
       for (const l of world.alarm.lights) l.intensity = 0;
       world.alarm.mat.emissiveIntensity = 0.1;
     }
+    refreshSwitches();
     // Exit signs: battery-backed, so they stay on in a blackout, with a rare stutter.
     world.exitSignMat.emissiveIntensity = Math.random() < 0.006 ? 0.3 : 1.5;
-    camLedMat.color.setRGB(!world.blackout && Math.sin(time * 3) > 0.6 ? 1 : 0.15, 0, 0);
+    for (const id in world.camLeds) {
+      const watched = world.camWatched[id];
+      const on = !world.blackout && (watched ? Math.sin(time * 30) > -0.8 : Math.sin(time * 3) > 0.6);
+      world.camLeds[id].color.setRGB(on ? 1 : 0.15, watched && on ? 0.05 : 0, 0);
+    }
     // Server rack dots: toggle a few at random each frame (dark in a blackout)
     dots.visible = !world.blackout;
     if (Math.random() < 0.5 && dots.count) {

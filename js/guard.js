@@ -25,7 +25,8 @@ import { makeCharacter } from './characters.js';
 
 const CELL = 0.5;
 const GUARD_R = 0.38;            // clearance kept from walls when pathing
-export const GUARD_SPEED = { patrol: 1.3, dispatched: 2.4, sweep: 1.5, investigate: 1.9, search: 1.2, chase: 3.5, hunt: 3.0, leaving: 2.0 };
+export const GUARD_SPEED = { patrol: 1.3, dispatched: 2.4, sweep: 1.5, investigate: 1.9, search: 1.2, chase: 3.5, hunt: 3.0, leaving: 2.0, shift: 1.6 };
+const UNLOCK_TIME = 2.5;           // keys out, find the right one, turn it
 /** Rooms a guard patrols / sweeps. */
 export const PATROL_ROOMS = layout.rooms.filter(r => r.id !== 'entry' && !r.crawl).map(r => r.id);
 export const SWEEP_ROOMS = layout.rooms.filter(r => !r.corridor && !r.crawl && r.id !== 'entry').map(r => r.id);
@@ -193,6 +194,18 @@ export class GuardBrain {
     this.time = 0;
     this.openedDoors = {};
     this.active = true;
+    this.unlockT = 0; this.unlocked = {};
+    this.eyeDark = 0; this.dazzle = 0; this.litPrev = null;   // pupils adjusting
+    this.shiftLeft = 0;
+  }
+
+  /** Shift change: walk to the security office and hand over for `secs`. */
+  handover(secs = 30) {
+    if (this.state === 'chase' || !this.active) return;
+    this.state = 'shift';
+    this.shiftLeft = secs;
+    const p = this.nav.randomIn('sec');
+    this.goTo(p.x, p.z);
   }
 
   goTo(x, z) {
@@ -253,7 +266,7 @@ export class GuardBrain {
 
   /** A noise at (x,z) heard within `radius` metres (walls muffle it). */
   hear(x, z, radius) {
-    if (!this.active || this.state === 'chase' || this.state === 'leaving') return;
+    if (!this.active || this.state === 'chase' || this.state === 'leaving' || this.state === 'shift') return;
     let d = Math.hypot(x - this.x, z - this.z);
     if (segmentBlocked(this.x, this.z, x, z)) d *= 1.6;   // through walls = quieter
     if (d > radius) return;
@@ -279,6 +292,14 @@ export class GuardBrain {
   update(dt, T, ctx) {
     this.time += dt;
     if (!this.active) { this.moving = false; return; }
+    // ---------- Eyes adjusting: lights off = night-blind for a while; on = dazzled ----------
+    const myRoom = roomAt(this.x, this.z)?.id;
+    const litNow = !!(myRoom && ctx.litRoom(myRoom));
+    if (this.litPrev !== null && litNow !== this.litPrev && myRoom === this.roomPrev) {
+      if (litNow) this.dazzle = 1.2; else this.eyeDark = 4;
+    }
+    this.litPrev = litNow; this.roomPrev = myRoom;
+    this.eyeDark = Math.max(0, this.eyeDark - dt); this.dazzle = Math.max(0, this.dazzle - dt);
     // ---------- Vision ----------
     this.sees = false;
     if (T && !T.hidden && this.state !== 'leaving') {
@@ -294,10 +315,15 @@ export class GuardBrain {
       if (T.fl) range = 18;                               // a flashlight is a beacon
       if (inTorch) range = Math.max(range, 14);
       if (crouched && !T.fl) range *= 0.65;               // crouched
+      if (this.eyeDark > 0 && !T.fl) range *= 0.45;       // pupils still adjusting to the dark
+      if (this.dazzle > 0) range *= 0.5;                   // lights just came on
+      if (this.state === 'shift') range *= 0.5;            // busy with the handover
       if (d < 1.6) range = 99;                            // touching distance: always noticed
       if (inCone && d < range && !losBlocked(this.x, this.z, T.x, T.z, ctx.doorAngles, crouched && d > 1.6)) {
         this.sees = true;
-        const gain = d < 5 ? 2.5 : 1.0 + (T.moving ? 0.5 : 0);
+        let gain = d < 5 ? 2.5 : 1.0 + (T.moving ? 0.5 : 0);
+        // Someone walking like they work here takes a while to register as a threat.
+        if (!ctx.consp && d > 4 && this.state !== 'chase') gain *= 0.3;
         this.suspicion = Math.min(1, this.suspicion + gain * dt);
         this.lastSeen = { x: T.x, z: T.z, t: this.time };
       }
@@ -315,6 +341,30 @@ export class GuardBrain {
 
     // ---------- Behaviour ----------
     let speed = GUARD_SPEED[this.state] || 1.3;
+    // A locked door in the way: the guard has keys, but it takes a moment.
+    if (this.unlockT > 0) { this.unlockT -= dt; this.moving = false; return; }
+    if (ctx.locks && this.path.length) {
+      const tgt = this.path[0];
+      for (const d of layout.doors) {
+        if (!ctx.locks[d.id] || d.bars || Math.hypot(d.x - this.x, d.z - this.z) > 1.25) continue;
+        const side = q => (d.axis === 'x' ? Math.sign(q.z - d.z) : Math.sign(q.x - d.x));
+        if (side(this) !== side(tgt) && (this.unlocked[d.id] || -99) < this.time - 6) {
+          this.unlocked[d.id] = this.time;
+          this.unlockT = this.state === 'chase' ? UNLOCK_TIME * 0.6 : UNLOCK_TIME;
+          this.moving = false;
+          return;
+        }
+      }
+    }
+    if (this.state === 'shift') {
+      if (!this.path.length) {
+        this.shiftLeft -= dt;
+        this.yaw += Math.sin(this.time * 0.6) * dt * 0.5;
+        if (this.shiftLeft <= 0) { this.state = 'patrol'; this.wait = 0.5; }
+        this.moving = false;
+        return;
+      }
+    } else
     if (this.state === 'chase') {
       if (this.sees) this.lostFor = 0; else this.lostFor += dt;
       this.repath -= dt;
@@ -372,6 +422,7 @@ export class GuardBrain {
         } else if (this.state === 'dispatched' || this.state === 'hunt') {
           this.state = 'search'; this.searchLeft = 8;
         } else {
+          if (this.state === 'search') this.hooks.onReport?.(this, 'clear', this.searchRoom);
           this.state = 'patrol';
           // HOLD: stay in (and keep coming back to) the held room. ROAM: anywhere.
           const roomId = this.holdRoom || PATROL_ROOMS[(Math.random() * PATROL_ROOMS.length) | 0];
