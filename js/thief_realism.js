@@ -22,7 +22,7 @@ import { audio } from './audio.js';
 import { MSG, CFG, clamp } from './state.js';
 import {
   stepRadius, loadOf, loadEffort, loadSpeed, loadStamina, VAULT_MAX_KG, clockMinutes, timeAtClock, clockText, conspicuous,
-  restrictedDoors, DUSTY, MUD_STEPS, SWITCHES, SPLICE_TIME, LOOP_TIME, SURFACES, rollSchedule,
+  RADIOS, RADIO_EVERY, restrictedDoors, DUSTY, MUD_STEPS, SWITCHES, SPLICE_TIME, LOOP_TIME, SURFACES, rollSchedule,
 } from './realism.js';
 import { NpcViews } from './npcs.js';
 
@@ -47,6 +47,9 @@ export const ThiefRealism = {
     this.npcViews.reset();
     this.world.clearTraces?.();
     if (!this.world._switchesBuilt) { this.world.addSwitches(SWITCHES); this.world._switchesBuilt = true; }
+    if (!this.world._radiosBuilt) { this.world.addRadios(RADIOS); this.world._radiosBuilt = true; }
+    this.radioOn = {};
+    for (const r of RADIOS) this.world.setRadio(r.id, false);
     for (const j of layout.junctions) this.world.setJunctionOpen(j.cam, false);
     for (const b of layout.breakers) this.world.setCircuit(b.id, true);
     if (!this._realismKeys) {
@@ -103,6 +106,12 @@ export const ThiefRealism = {
   // ---------------------------------------------------------------------------
   _updateRealism(dt) {
     this.npcViews.update(dt);
+    // Radios playing: a burst of garbled speech from the set every few seconds.
+    this._radioSnd = (this._radioSnd ?? 0) - dt;
+    if (this._radioSnd <= 0) {
+      this._radioSnd = RADIO_EVERY;
+      for (const r of RADIOS) if (this.radioOn?.[r.id] && this.phase === 'live') audio.radio({ x: r.x, y: r.y, z: r.z });
+    }
     // Load
     this.kg = loadOf({ bottles: this.bottles || 0, jammer: this.has('jammer'), pick: this.has('pick'), battery: !!this.spareBatt, held: this.held });
     if (this.phase !== 'live') { this._hudRealism(); return; }
@@ -272,6 +281,7 @@ export const ThiefRealism = {
   _realismTarget() {
     for (const s of SWITCHES) if (Math.hypot(s.x - this.pos.x, s.z - this.pos.z) < 1.7 && this._lookingAt({ x: s.x, y: 1.3, z: s.z }, 1.9, 0.85)) return { kind: 'switch', s };
     for (const b of layout.breakers) if (Math.hypot(24.2 - this.pos.x, b.z - this.pos.z) < 1.8 && this._lookingAt({ x: 24.21, y: 1.45, z: b.z }, 2, 0.88)) return { kind: 'breaker', b };
+    for (const r of RADIOS) if (Math.hypot(r.x - this.pos.x, r.z - this.pos.z) < 1.8 && this._lookingAt({ x: r.x, y: r.y + 0.07, z: r.z }, 2, 0.88)) return { kind: 'radio', r };
     for (const j of layout.junctions) if (Math.hypot(j.x - this.pos.x, j.z - this.pos.z) < 1.7 && this._lookingAt({ x: j.x, y: 1.25, z: j.z }, 1.9, 0.85)) return { kind: 'junction', j };
     return null;
   },
@@ -284,6 +294,7 @@ export const ThiefRealism = {
       if (this.blackout || !this.circuitOf(T.s.light)) { audio.click(0.1, 600); this._hint('Nothing happens — no power on that circuit.', 1500); return true; }
       const on = !this.world.lights[T.s.light].on;
       this.world.setLight(T.s.light, on);
+      if (!this.net) { this.lightTamperSolo ||= {}; if (on) delete this.lightTamperSolo[T.s.light]; else this.lightTamperSolo[T.s.light] = true; }
       audio.click(0.2, 1400);
       this._send({ t: MSG.TAMPER, kind: 'switch', id: T.s.light, on });
       if (!this.hintsShown.switch) { this.hintsShown.switch = true; this._hint('Lights flipped. The building system logs a local switch change…', 3000); }
@@ -295,6 +306,14 @@ export const ThiefRealism = {
       audio.thud(0.5, 140, { x: 24.2, y: 1.45, z: T.b.z });
       this._send({ t: MSG.TAMPER, kind: 'breaker', id, on });
       this._hint(`${T.b.name} ${on ? 'ON' : 'OFF'}. Its lights${on ? '' : ' and its motion/sound sensors'} ${on ? 'are back' : 'are dead'} — and the terminal saw the panel trip.`, 3500);
+      return true;
+    }
+    if (T.kind === 'radio') {
+      const on = !this.radioOn[T.r.id];
+      this._setRadioLocal(T.r.id, on);
+      this._send({ t: MSG.TAMPER, kind: 'radio', id: T.r.id, on });
+      audio.click(0.2, 900);
+      if (on) this._hint('Radio on. Someone will come to switch it off — use the time.', 3000);
       return true;
     }
     if (T.kind === 'junction') {
@@ -343,6 +362,7 @@ export const ThiefRealism = {
     const T = this._realismTarget();
     if (T?.kind === 'switch') return `E — light switch (${this.world.lights[T.s.light].on ? 'turn OFF' : 'turn ON'})`;
     if (T?.kind === 'breaker') return `E — ${T.b.name} (${this.circuit[T.b.id] ? 'trip' : 'restore'})`;
+    if (T?.kind === 'radio') return `E — desk radio (${this.radioOn[T.r.id] ? 'turn OFF' : 'turn ON — a lure'})`;
     if (T?.kind === 'junction') return this._camJammed(T.j.cam) ? `${T.j.cam} junction box — looped` : `HOLD E — splice a loop into ${T.j.cam}`;
     return null;
   },
@@ -356,8 +376,18 @@ export const ThiefRealism = {
   // ---------------------------------------------------------------------------
   // Messages
   // ---------------------------------------------------------------------------
+  /** A radio's state here (a guard switched it off, or I did): glow + the garbled voice. */
+  _setRadioLocal(id, on) {
+    this.radioOn ||= {};
+    this.radioOn[id] = on;
+    this.world.setRadio(id, on);
+  },
+
   _handleRealism(m) {
     switch (m.t) {
+      case MSG.TAMPER:
+        if (m.kind === 'radio') { this._setRadioLocal(m.id, !!m.on); return true; }
+        return false;
       case MSG.NPC:
         if (m.ev === 'clatter') audio.clatter({ x: m.x, y: 0.5, z: m.z }, 0.45);
         else if (m.ev === 'meow') audio.meow({ x: m.x, y: 0.3, z: m.z });

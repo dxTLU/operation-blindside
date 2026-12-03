@@ -31,13 +31,14 @@
 //   buildGuardModel()  the animated 3D guard + torch, used by both clients.
 // =============================================================================
 import * as THREE from 'three';
+import { TUNE } from './tune.js';
 import { layout, roomAt, roomById, losBlocked, segmentBlocked, doorById, crawlAt } from './world.js';
 import { makeCharacter } from './characters.js';
 import { soundDistance } from './security.js';
 
 const CELL = 0.5;
 const GUARD_R = 0.38;            // clearance kept from walls when pathing
-export const GUARD_SPEED = { patrol: 1.3, dispatched: 2.4, sweep: 1.5, investigate: 1.9, search: 1.2, chase: 3.5, hunt: 3.0, leaving: 2.0, break: 1.1, shift: 1.6 };
+export const GUARD_SPEED = { patrol: 1.3, dispatched: 2.4, sweep: 1.5, investigate: 1.9, search: 1.2, chase: 3.5, hunt: 3.0, leaving: 2.0, break: 1.1, shift: 1.6, fixup: 1.5 };
 
 /** Breaks a bored guard takes on a quiet night. */
 export const ROUTINES = {
@@ -228,6 +229,7 @@ export class GuardBrain {
     this.obsT = 0;
     this.missed = 0;
     this.doorAngles = {};
+    this.fix = null; this.fixT = undefined;   // an errand: switch a light / radio back
     // Memory: what this guard has seen, heard and checked. Shapes where it goes next.
     this.mem = { noises: [], seen: [], rooms: {}, checked: {} };
     this.alert = 0;              // 0..1: jumpy after a sighting, decays over ~50 s
@@ -407,7 +409,7 @@ export class GuardBrain {
     const spd = this.moving ? (GUARD_SPEED[this.state] || 1.3) : 0;
     const move = spd === 0 ? 1.3 : spd > 2.5 ? 0.6 : 0.85;
     const act = this.activity?.arrived ? { phone: 0.55, toilet: 0.75, coffee: 0.9 }[this.activity.kind] : 1;
-    if (d > radius * move * act * (0.7 + 0.3 * this.vigilance) * (1 + 0.5 * this.alert)) return false;   // a jumpy guard hears further
+    if (d > radius * TUNE.hearRange * move * act * (0.7 + 0.3 * this.vigilance) * (1 + 0.5 * this.alert)) return false;   // a jumpy guard hears further
     this._remember(this.mem.noises, x, z);
     if (this.state !== 'investigate') this.hooks.log?.(`${this.name}: heard something — investigating`);
     this.rouse();
@@ -470,6 +472,7 @@ export class GuardBrain {
       if (inTorch) range = Math.max(range, 14);
       if (crouched && !T.fl) range *= 0.65;               // crouched
       range *= 0.6 + 0.4 * v;                             // tired eyes
+      range *= TUNE.visionRange;
       if (act === 'phone') range *= 0.3;                  // looking at the screen
       if (act === 'coffee') range *= 0.75;
       if (act === 'toilet') range = Math.min(range, 2);   // in a cubicle
@@ -485,11 +488,16 @@ export class GuardBrain {
       if (inCone && d < range && !losBlocked(this.x, this.z, T.x, T.z, ctx.doorAngles, crouched && d > 1.6)) {
         this.sees = true;
         this.glimpse = peripheral && !inTorch && d >= 1.6;
+        // Grace window: a beat for the brain to register movement before suspicion starts.
+        if (this.time - (this._seenT ?? -99) > 0.5) this.graceLeft = TUNE.grace;
+        this._seenT = this.time;
+        let grace = false;
+        if (this.graceLeft > 0 && d >= 1.6 && this.state !== 'chase') { this.graceLeft -= dt; grace = true; }
         let gain = d < 5 ? 2.5 : 1.0 + (T.moving ? 0.5 : 0);
-        gain *= (0.5 + 0.5 * v) * (this.glimpse ? 0.4 : 1);
+        gain *= (0.5 + 0.5 * v) * (this.glimpse ? 0.4 : 1) * TUNE.suspicionRate;
         // Someone walking like they work here takes a while to register as a threat.
         if (!ctx.consp && d > 4 && this.state !== 'chase') gain *= 0.3;
-        this.suspicion = Math.min(1, this.suspicion + gain * dt);
+        if (!grace) this.suspicion = Math.min(1, this.suspicion + gain * dt);
         this.lastSeen = { x: T.x, z: T.z, t: this.time };
         if (!this.mem.seen.length || this.time - this.mem.seen[this.mem.seen.length - 1].t > 3) this._remember(this.mem.seen, T.x, T.z);
         // Something moved at the edge of their eye: turn to look.
@@ -522,7 +530,15 @@ export class GuardBrain {
     }
 
     // ---------- Behaviour ----------
-    let speed = GUARD_SPEED[this.state] || 1.3;
+    if (this.state !== 'fixup' && this.fix) { this.fix = null; this.fixT = undefined; }
+    // Search exhaustion: nothing found after a while → a sigh, "must be pipes", back to patrol.
+    if (this.state !== this._stPrev) { this._stPrev = this.state; this.stateT = 0; } else this.stateT += dt;
+    if ((this.state === 'investigate' || this.state === 'search') && !this.sees &&
+        this.stateT > TUNE.searchGiveUp * (this.state === 'search' ? 1.5 : 1)) {
+      this.hooks.onGiveUp?.(this);
+      this.state = 'patrol'; this.path = []; this.wait = 0.6; this.searchLeft = 0;
+    }
+    let speed = (GUARD_SPEED[this.state] || 1.3) * TUNE.guardSpeed;
     // A locked door in the way: the guard has keys, but it takes a moment.
     if (this.unlockT > 0) { this.unlockT -= dt; this.moving = false; return; }
     if (ctx.locks && this.path.length) {
@@ -603,6 +619,17 @@ export class GuardBrain {
         }
         speed = 0;
       }
+    } else if (this.state === 'fixup' && !this.path.length) {
+      // At the switch / set: a moment to do it, then back to patrol (a little more on edge).
+      speed = 0;
+      if (this.fixT === undefined) { this.fixT = 1.3; if (this.fix?.face !== undefined) this.yaw = this.fix.face; }
+      this.fixT -= dt;
+      if (this.fixT <= 0) {
+        const f = this.fix;
+        this.fix = null; this.fixT = undefined; this.state = 'patrol'; this.wait = 0.6;
+        this.alert = Math.max(this.alert, 0.4);
+        if (f) this.hooks.onFixDone?.(this, f);
+      }
     } else if (this.state === 'leaving' && !this.path.length) {
       this.active = false;
       this.hooks.onGone?.(this);
@@ -670,6 +697,13 @@ export class GuardBrain {
    * saw them, an empty plinth, wet footprints. ctx.obs = { now, doorGuardT,
    * loot: [{id,name,x,z,gone}], prints: [{x,z,noticed}] }.
    */
+  _startFix(f) {
+    this.endActivity();
+    this.fix = f; this.fixT = undefined; this.state = 'fixup';
+    this.goTo(f.x, f.z);
+    this.hooks.onFixStart?.(this, f);
+  }
+
   _observe(ctx, hereLit) {
     const O = ctx.obs, da = ctx.doorAngles;
     const looks = (x, z, range, cone = PERIPHERAL) => {
@@ -694,6 +728,19 @@ export class GuardBrain {
           text: `door ${d.id} (${d.name.toLowerCase()}) was ${mem.open ? 'open' : 'shut'} — now it’s ${open ? 'open' : 'shut'}` });
       }
       this.memory[d.id] = { open, t: O.now };
+    }
+    // Things left switched wrong: a tired guard grumbles and goes to put them right.
+    if (!this.fix && (this.state === 'patrol' || this.state === 'investigate') && !this.activity) {
+      for (const L of O.tampered || []) {
+        if (roomAt(this.x, this.z)?.id === L.room || looks(L.sw.x, L.sw.z, 9 * sharp)) {
+          return this._startFix({ type: 'light', id: L.light, room: L.room, x: L.sw.x, z: L.sw.z, face: L.sw.face });
+        }
+      }
+      for (const R of O.radios || []) {
+        if (Math.hypot(R.x - this.x, R.z - this.z) < 2.4 || looks(R.x, R.z, 7 * sharp, PERIPHERAL)) {
+          return this._startFix({ type: 'radio', id: R.id, room: R.room, x: R.x, z: R.z });
+        }
+      }
     }
     // The loot: an empty plinth is impossible to miss once you look at it.
     for (const L of O.loot) {

@@ -22,6 +22,7 @@
 //     locked maglock drains power; breakers also feed sensors.
 //   * A command line (HELP) next to the click-through menus.
 // =============================================================================
+import { TUNE } from './tune.js';
 import * as THREE from 'three';
 import { layout, roomAt, roomById, doorById, losBlocked, segmentBlocked, sensorById, entranceById, DOOR_W, doorHinge, doorDir } from './world.js';
 import { audio } from './audio.js';
@@ -31,6 +32,7 @@ import { speak } from './barks.js';
 import {
   rollSchedule, timeAtClock, clockText, clockMinutes, conspicuous, restrictedDoors, SECTORS, otherSector, LOCK_DRAIN,
   SENSOR_DOORS, BREAKER_SENSORS, DB_METERS, DB_AMBIENT, DB_ALERT, dbAt, HVAC_BASE, HVAC_OPENINGS, HVAC_ALERT, LOOP_TIME, SWITCHES,
+  RADIOS, RADIO_RANGE, RADIO_EVERY,
 } from './realism.js';
 import { NPC_DEFS, CivilianBrain, NpcViews, civilianSees } from './npcs.js';
 
@@ -51,6 +53,9 @@ export const OverseerRealism = {
     if (!this.setup.schedule) this.setup.schedule = rollSchedule();
     this.sched = this.setup.schedule.map(r => ({ ...r, started: false, ended: false }));
     this.radioQ = [];
+    this.radios = {}; this.lightTamper = {}; this.radioT = RADIO_EVERY;   // desk radios playing / lights the Thief switched off
+    if (!this.world._radiosBuilt) { this.world.addRadios(RADIOS); this.world._radiosBuilt = true; }
+    for (const r of RADIOS) this.world.setRadio(r.id, false);
     this.watch ||= ['C1', 'C3'];
     this.camYawTarget = {};
     for (const c of layout.cameras) this.camYawTarget[c.id] = this.camYaw[c.id];
@@ -101,12 +106,30 @@ export const OverseerRealism = {
   },
 
   /** Queue something to happen after radio / phone lag. */
-  _radio(delay, fn) { this.radioQ.push({ at: this.time + delay, fn }); },
+  _radio(delay, fn) { this.radioQ.push({ at: this.time + delay * TUNE.radioLag, fn }); },
 
   // ---------------------------------------------------------------------------
   // Per frame (host)
   // ---------------------------------------------------------------------------
+  /** A desk radio on/off (host state + its glow + tell the Thief when a guard did it). */
+  _setRadio(id, on, by) {
+    if (!!this.radios[id] === on) return;
+    this.radios[id] = on;
+    this.world.setRadio(id, on);
+    if (by !== 'thief') this.send({ t: MSG.TAMPER, kind: 'radio', id, on });
+  },
+
   _updateRealism(dt) {
+    // A radio left playing is heard by the building (and by any guard in earshot) every few seconds.
+    this.radioT -= dt;
+    if (this.radioT <= 0) {
+      this.radioT = RADIO_EVERY;
+      for (const R of RADIOS) {
+        if (!this.radios[R.id] || !this.live) continue;
+        this._acoustic(R.x, R.z, RADIO_RANGE, 'speech / radio');
+        for (const g of this._activeGuards()) g.hear(R.x, R.z, RADIO_RANGE);
+      }
+    }
     // Radio queue
     if (this.radioQ.length) {
       const due = this.radioQ.filter(q => q.at <= this.time);
@@ -708,11 +731,22 @@ export const OverseerRealism = {
       if (!l || this.blackoutT > 0) return;
       const sw = SWITCHES.find(s => s.light === l.id);
       this.setLight(l.id, !!m.on, { free: true, quiet: true });
+      if (m.on) delete this.lightTamper[l.id]; else this.lightTamper[l.id] = this.time;   // a guard may notice and put it right
       // A local switch on a timed circuit: the BMS notices the state change.
       this.log(`LIGHTING: ${l.id} ${ROOM_NAME(l.room)} switched ${m.on ? 'ON' : 'OFF'} at the wall panel (local override)`, 'warn');
       this.pings.push({ x: sw?.x ?? l.x, z: sw?.z ?? l.z, t: this.time, label: 'LOCAL SWITCH', color: '#ffe27a' });
       this.events.push({ t: this.time, type: 'sensor', x: l.x, z: l.z });
       this.lastNoiseT = this.time;
+    } else if (m.kind === 'radio') {
+      const R = RADIOS.find(x => x.id === m.id);
+      if (!R) return;
+      this._setRadio(R.id, !!m.on, 'thief');
+      if (m.on) {
+        this.log(`ACOUSTIC: continuous speech source — ${ROOM_NAME(R.room)} (unscheduled)`, 'warn');
+        this.pings.push({ x: R.x, z: R.z, t: this.time, label: 'AUDIO SOURCE', color: '#ffb347' });
+        this.events.push({ t: this.time, type: 'sensor', x: R.x, z: R.z, label: 'A radio was switched on' });
+        this.lastNoiseT = this.time;
+      }
     } else if (m.kind === 'breaker') {
       const b = layout.breakers.find(x => x.id === m.id);
       if (!b) return;

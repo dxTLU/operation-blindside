@@ -406,3 +406,16 @@ All messages are JSON `{ t, ...payload }`. The Overseer is the host and decides 
 | `draft` | O → T | `id, angle` — an AC draft swings a door |
 | `splice` | T → O | `id, phase` (`open`/`loop`) — a CCTV junction box is opened / looped |
 | `circuit` | O → T | `id, on` — a breaker circuit's state |
+
+
+## Tuning the guards (`?tune=1`)
+
+Open the game with `?tune=1` for a live slider panel (reaction grace, search give-up,
+suspicion rate, vision/hearing range, guard speed, radio delay, panic recovery). Values
+are saved per browser; **EXPORT JSON** copies a snippet to paste into `config.json`
+under `"tune"`. Run the Overseer's tab with `?tune=1` to tune guard behaviour (the host
+runs the guards). The plan for making guards more lifelike is in
+[docs/GUARD_REALISM_PLAN.md](docs/GUARD_REALISM_PLAN.md).
+
+New interactions: switch a **desk radio** on (E) as a lure; a guard will come and switch
+it off. A guard also puts back lights you switched off.

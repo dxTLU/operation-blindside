@@ -12,6 +12,7 @@
 // =============================================================================
 import * as THREE from 'three';
 import { layout, roomById, entranceById, segmentBlocked } from './world.js';
+import { SWITCHES, RADIOS, RADIO_RANGE, RADIO_EVERY } from './realism.js';
 import { audio } from './audio.js';
 import { MSG, CFG, clamp, lerp, requestLock } from './state.js';
 import { buildGuardModel, GuardBrain, NavGrid } from './guard.js';
@@ -354,6 +355,10 @@ export const ThiefPrep = {
         if (door && door.angle < 60) { this.world.setDoorAngle(id, 95); this.doorDirty.add(id); }
       },
       onSpotted: () => { this.stats.spotted++; this._hint('SPOTTED — RUN OR HIDE!', 2500); },
+      onFixDone: (gg, f) => {
+        if (f.type === 'light') { this.world.setLight(f.id, true); delete this.lightTamperSolo[f.id]; }
+        else this._setRadioLocal(f.id, false);
+      },
       onCaught: () => caught('The guard caught you.'),
       onCheckHide: id => {
         if (this.hidden && this.hidden.id === id && !this.over) { caught('A guard sweeping the room opened your hiding spot.'); return true; }
@@ -362,6 +367,8 @@ export const ThiefPrep = {
     }, { id: 0, start: 'sec', name: 'GUARD' });
     this._soloGuardSend = 0;
     this._soloHear = 0;
+    this._soloRadioT = RADIO_EVERY;
+    this.lightTamperSolo = {};
   },
 
   _updateSoloGuard(dt) {
@@ -376,7 +383,22 @@ export const ThiefPrep = {
       if (T.sprinting && T.moving) g.hear(T.x, T.z, 9 * soft);
       else if (T.moving && T.y > 1.3) g.hear(T.x, T.z, 3.2 * soft);
     }
+    // Desk radios playing carry to the guard; lights I switched off get noticed.
+    this._soloRadioT -= dt;
+    if (this._soloRadioT <= 0) {
+      this._soloRadioT = RADIO_EVERY;
+      for (const r of RADIOS) if (this.radioOn?.[r.id]) g.hear(r.x, r.z, RADIO_RANGE);
+    }
+    const obs = {
+      now: this.time, doorGuardT: {}, loot: [], prints: [],
+      tampered: Object.keys(this.lightTamperSolo || {}).filter(id => this.world.lights[id] && !this.world.lights[id].on).map(id => {
+        const l = layout.lights.find(x => x.id === id), sw = SWITCHES.find(s => s && s.light === id);
+        return l && sw ? { light: id, room: l.room, sw } : null;
+      }).filter(Boolean),
+      radios: RADIOS.filter(r => this.radioOn?.[r.id]),
+    };
     g.update(dt, T, {
+      obs,
       doorAngles: this._doorAngles(),
       litRoom: id => !this.blackout && layout.lights.some(l => l.room === id && this.world.lights[l.id]?.on),
     });

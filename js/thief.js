@@ -13,6 +13,7 @@
 //   * Reacts to Overseer messages: lights, door locks, traps, caught.
 // =============================================================================
 import * as THREE from 'three';
+import { TUNE } from './tune.js';
 import { buildWorld, layout, resolveCircle, roomAt, doorHinge, doorDir, DOOR_W, losBlocked, rollRoundSetup, entranceById, exitAt, crawlAt, exitDoorsOf } from './world.js';
 import { BodycamFX } from './postfx.js';
 import { audio } from './audio.js';
@@ -903,6 +904,7 @@ export class Thief {
     if (this.alarmTime > 0) rise += 0.05;
     rise += this._guardFear();
     let decay = this.hidden ? CFG.PANIC_HIDE_DECAY : this._isCalm() ? CFG.PANIC_CALM_DECAY : CFG.PANIC_DECAY;
+    decay *= TUNE.panicDecay;               // tuning knob (?tune=1)
     decay *= 1 - 0.5 * this.panic;          // adrenaline: high panic fades slower
     if (rise > 0) decay *= 0.3;             // can't calm down while something is scaring you
     this.panic = clamp(this.panic + (rise - decay) * dt, 0, 1);

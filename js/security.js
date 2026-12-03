@@ -26,6 +26,7 @@ import { layout, roomAt, roomById, wallSegments, DOOR_W, doorById } from './worl
 import { CFG, MSG } from './state.js';
 import { audio } from './audio.js';
 import { Footprints } from './evidence.js';
+import { SWITCHES, RADIOS } from './realism.js';
 
 // ---- Sound ------------------------------------------------------------------
 const WALL_PENALTY = 9;      // metres added per wall a sound goes straight through
@@ -363,6 +364,12 @@ export const SecuritySystem = {
       doorGuardT: this.doorGuardT,
       loot: spot ? layout.loot.map(L => ({ id: L.id, name: L.name, x: spot[L.id][0], z: spot[L.id][2], gone: this.lootState[L.id] !== 'home' })) : [],
       prints: this.prints.list(),
+      // lights the Thief switched off, and radios left playing
+      tampered: Object.keys(this.lightTamper || {}).filter(id => this.lights[id] === false).map(id => {
+        const l = layout.lights.find(x => x.id === id), sw = SWITCHES.find(s => s && s.light === id);
+        return l && sw ? { light: id, room: l.room, sw } : null;
+      }).filter(Boolean),
+      radios: RADIOS.filter(r => this.radios?.[r.id]),
     };
   },
 

@@ -45,6 +45,19 @@ export const OverseerExtras = {
         }
         return false;
       },
+      onFixStart: (gg, f) => { if (this.live) this._guardBark(gg, f.type === 'light' ? 'lightsoff' : 'radioon'); },
+      onFixDone: (gg, f) => {
+        if (!this.live) return;
+        if (f.type === 'light') {
+          this.setLight(f.id, true, { free: true, quiet: true });
+          delete this.lightTamper[f.id];
+          this.log(`${gg.name} switched the ${roomById[f.room].name.toLowerCase()} lights back on.`);
+        } else {
+          this._setRadio(f.id, false, 'guard');
+          this.log(`${gg.name} switched off the radio in the ${roomById[f.room].name.toLowerCase()}.`);
+        }
+      },
+      onGiveUp: gg => { if (this.live) this._guardBark(gg, 'giveup'); },
       onGone: gg => { this.log(`${gg.name} has left the building.`); },
       onReport: (gg, r) => { if (this.live) this._guardReport(gg, r); },
       onRoutine: (gg, kind) => {

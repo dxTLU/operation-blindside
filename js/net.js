@@ -16,6 +16,7 @@
 //   ?peerserver=my.host.com:9000/myapp   (self-hosted PeerJS server)
 //   ?turn=turn:turn.example.com:3478&turnuser=USER&turnpass=PASS
 // =============================================================================
+import { applyTune } from './tune.js';
 import { MSG, CFG, TURN_SERVERS, PEER_SERVER } from './state.js';
 
 const PREFIX = 'blindside-';
@@ -45,6 +46,7 @@ export async function loadRuntimeConfig() {
       if (c.peerServer && c.peerServer.host) RUNTIME.peerServer = c.peerServer;
       if (Array.isArray(c.turn)) RUNTIME.turn = c.turn.filter(t => t && t.urls);
       RUNTIME.lobby = !!c.lobby;
+      applyTune(c.tune);
     }
   } catch { /* no config: defaults */ }
   RUNTIME.loaded = true;

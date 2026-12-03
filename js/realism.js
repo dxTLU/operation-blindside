@@ -112,6 +112,19 @@ export const SENSOR_DOORS = ['D1', 'D10', 'D11', 'D12', 'D13'];
 // ---- Breakers also feed sensors ------------------------------------------------
 export const BREAKER_SENSORS = { A: ['S1', 'S2'], B: ['S3', 'S4'] };
 
+// ---- Desk radios -------------------------------------------------------------
+// The Thief can switch one on as a lure (a voice in an empty room); a guard who
+// notices one on goes and switches it off. y = height of the set.
+export const RADIOS = [
+  { id: 'R1', room: 'offices', x: 20.8, z: 13.0, y: 0.82 },
+  { id: 'R2', room: 'sec',     x: 27.0, z: 10.7, y: 0.82 },
+  { id: 'R3', room: 'janitor', x: 0.7,  z: 22.5, y: 1.0 },
+  { id: 'R4', room: 'lockers', x: 0.7,  z: 13.0, y: 1.0 },
+];
+/** How far a playing radio carries (m) and how often the building hears it. */
+export const RADIO_RANGE = 11;
+export const RADIO_EVERY = 4;
+
 // ---- Light switches (one per lit room, inside, next to its first door) -------
 export const SWITCHES = layout.lights.map(l => {
   const r = roomById[l.room];

@@ -1580,6 +1580,24 @@ export function buildWorld(scene, { shadows = true } = {}) {
       world.switchMeshes[s.id] = { group: g, rocker, def: s };
     }
   };
+  // Desk radios: a small set with a glowing dial that lights when it's playing.
+  world.radioMeshes = {};
+  world.addRadios = (list) => {
+    const body = new THREE.MeshStandardMaterial({ color: 0x2b2b2e, roughness: 0.6 });
+    for (const r of list) {
+      const g = new THREE.Group();
+      const box = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.13, 0.09), body);
+      const dial = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.03, 0.01), new THREE.MeshStandardMaterial({ color: 0x222222, emissive: 0xffb347, emissiveIntensity: 0 }));
+      dial.position.set(-0.03, 0.02, 0.046);
+      const ant = new THREE.Mesh(new THREE.CylinderGeometry(0.004, 0.004, 0.22, 5), body);
+      ant.position.set(0.1, 0.17, 0); ant.rotation.z = -0.25;
+      g.add(box, dial, ant);
+      g.position.set(r.x, r.y + 0.065, r.z);
+      scene.add(g);
+      world.radioMeshes[r.id] = { group: g, dial };
+    }
+  };
+  world.setRadio = (id, on) => { const m = world.radioMeshes[id]; if (m) m.dial.material.emissiveIntensity = on ? 1.2 : 0; };
   world.panelMeshes = {};
   for (const b of layout.breakers) {
     const g = new THREE.Group();
