@@ -193,6 +193,54 @@ export class GuardBrain {
     this.time = 0;
     this.openedDoors = {};
     this.active = true;
+    // Memory: what this guard has seen, heard and checked. Shapes where it goes next.
+    this.mem = { noises: [], seen: [], rooms: {}, checked: {} };
+    this.alert = 0;              // 0..1: jumpy after a sighting, decays over ~50 s
+  }
+
+  /** Remember a place for a while (noises and sightings expire). */
+  _remember(list, x, z) {
+    list.push({ x, z, t: this.time });
+    if (list.length > 6) list.shift();
+  }
+
+  /** Next patrol room: drawn to recent noises and sightings, away from rooms just checked. */
+  _pickPatrolRoom() {
+    const now = this.time, w = {};
+    for (const id of PATROL_ROOMS) {
+      let v = 1;
+      const visited = this.mem.rooms[id];
+      if (visited !== undefined && now - visited < 30) v *= 0.25;
+      w[id] = v;
+    }
+    for (const n of this.mem.noises) { const r = roomAt(n.x, n.z)?.id; if (r in w && now - n.t < 45) w[r] += 3; }
+    for (const n of this.mem.seen) { const r = roomAt(n.x, n.z)?.id; if (r in w && now - n.t < 90) w[r] += 2; }
+    let total = 0; for (const id in w) total += w[id];
+    let r = Math.random() * total;
+    for (const id in w) { r -= w[id]; if (r <= 0) return id; }
+    return PATROL_ROOMS[0];
+  }
+
+  /**
+   * Lost the thief: check the hiding spots near where they were last seen
+   * (they may have ducked into one), nearest first, then resume patrol.
+   */
+  searchAround(x, z) {
+    const room = roomAt(x, z);
+    const spots = layout.hides
+      .map(h => ({ h, d: Math.hypot(h.x - x, h.z - z) }))
+      .filter(o => o.d < 7)
+      .sort((a, b) => a.d - b.d).slice(0, 4)
+      .map(({ h }) => {
+        const d = h.type === 'desk' ? 1.1 : 0.85;
+        return { x: h.x + Math.cos(h.face) * d, z: h.z + Math.sin(h.face) * d, hide: h.id, face: h.face + Math.PI };
+      });
+    if (!room || !spots.length) { this.state = 'investigate'; this.searchLeft = 6; this.goTo(x, z); return; }
+    this.state = 'sweep';
+    this.searchRoom = room.id;
+    this.sweepPts = spots;
+    this.sweepHold = 0;
+    this.goTo(spots[0].x, spots[0].z);
   }
 
   goTo(x, z) {
@@ -256,7 +304,8 @@ export class GuardBrain {
     if (!this.active || this.state === 'chase' || this.state === 'leaving') return;
     let d = Math.hypot(x - this.x, z - this.z);
     if (segmentBlocked(this.x, this.z, x, z)) d *= 1.6;   // through walls = quieter
-    if (d > radius) return;
+    if (d > radius * (1 + 0.5 * this.alert)) return;   // a jumpy guard hears further
+    this._remember(this.mem.noises, x, z);
     if (this.state !== 'investigate') this.hooks.log?.(`${this.name}: heard something — investigating`);
     this.state = 'investigate';
     this.searchLeft = 5;
@@ -278,6 +327,7 @@ export class GuardBrain {
    */
   update(dt, T, ctx) {
     this.time += dt;
+    this.alert = Math.max(0, this.alert - dt / 50);
     if (!this.active) { this.moving = false; return; }
     // ---------- Vision ----------
     this.sees = false;
@@ -300,6 +350,7 @@ export class GuardBrain {
         const gain = d < 5 ? 2.5 : 1.0 + (T.moving ? 0.5 : 0);
         this.suspicion = Math.min(1, this.suspicion + gain * dt);
         this.lastSeen = { x: T.x, z: T.z, t: this.time };
+        if (!this.mem.seen.length || this.time - this.mem.seen[this.mem.seen.length - 1].t > 3) this._remember(this.mem.seen, T.x, T.z);
       }
     } else if (T && T.hidden && this.state === 'chase' && this.lastSeen && this.time - this.lastSeen.t < 1.5) {
       // Saw them duck into a hiding spot a moment ago: go get them.
@@ -310,6 +361,7 @@ export class GuardBrain {
 
     if (this.sees && this.suspicion >= 1 && this.state !== 'chase') {
       this.state = 'chase';
+      this.alert = 1;
       this.hooks.onSpotted?.(this);
     }
 
@@ -324,7 +376,8 @@ export class GuardBrain {
       }
       if (this.lostFor > 4) {
         this.hooks.log?.(`${this.name}: lost visual — searching`);
-        this.state = 'investigate'; this.searchLeft = 6;
+        if (this.lastSeen) this.searchAround(this.lastSeen.x, this.lastSeen.z);
+        else { this.state = 'investigate'; this.searchLeft = 6; }
       }
     } else if (this.state === 'sweep' && (this.path.length || this.sweepPts.length)) {
       // Walking the sweep route; at each hiding spot: stop, open it, look.
@@ -341,6 +394,7 @@ export class GuardBrain {
           this.sweepHold = p.hide ? 1.4 : 0.9;
           if (p.face !== undefined) this.yaw = p.face;
           this.lookBase = this.yaw;
+          if (p.hide) this.mem.checked[p.hide] = this.time;
           if (p.hide && this.hooks.onCheckHide?.(p.hide, this)) return;
         }
         this.sweepHold -= dt;
@@ -358,7 +412,10 @@ export class GuardBrain {
       return;
     } else if (!this.path.length) {
       // Arrived somewhere (or idle): look around, then pick the next thing.
-      if (this.wait <= 0) { this.wait = 1.5 + Math.random() * 2.5; this.lookBase = this.yaw; }
+      if (this.wait <= 0) {
+        this.wait = 1.5 + Math.random() * 2.5; this.lookBase = this.yaw;
+        const here = roomAt(this.x, this.z)?.id; if (here) this.mem.rooms[here] = this.time;
+      }
       this.wait -= dt;
       this.yaw = this.lookBase + Math.sin((this.time) * 1.4) * 0.9;
       if (this.wait <= 0.05) {
@@ -374,7 +431,7 @@ export class GuardBrain {
         } else {
           this.state = 'patrol';
           // HOLD: stay in (and keep coming back to) the held room. ROAM: anywhere.
-          const roomId = this.holdRoom || PATROL_ROOMS[(Math.random() * PATROL_ROOMS.length) | 0];
+          const roomId = this.holdRoom || this._pickPatrolRoom();
           const p = this.nav.randomIn(roomId);
           this.goTo(p.x, p.z);
         }
@@ -418,8 +475,52 @@ export class GuardBrain {
 // -----------------------------------------------------------------------------
 // 3D model: an animated, rigged guard (characters.js) + a torch beam
 // -----------------------------------------------------------------------------
+/**
+ * Dress the rigged soldier as a security guard: peaked cap, shoulder radio
+ * with a blinking LED, badge, duty belt with baton, holster and key ring.
+ * Parts are parented to bones so they move with the animation. Mixamo bones
+ * are in centimetres, so each part is scaled by 1/(bone's world scale).
+ * Returns the radio LED mesh.
+ */
+function attachGuardGear(model) {
+  const bones = {};
+  model.traverse(o => { if (o.isBone) bones[o.name.replace('mixamorig', '')] = o; });
+  model.updateWorldMatrix(true, true);
+  const navy = new THREE.MeshStandardMaterial({ color: 0x141a26, roughness: 0.85 });
+  const black = new THREE.MeshStandardMaterial({ color: 0x0b0b0d, roughness: 0.6, metalness: 0.2 });
+  const metal = new THREE.MeshStandardMaterial({ color: 0xb8bcc4, roughness: 0.35, metalness: 0.8 });
+  /** Add a mesh to a bone at a position (metres, bone axes). */
+  const put = (bone, geo, mat, x, y, z, rx = 0) => {
+    if (!bone) return null;
+    const ws = bone.getWorldScale(new THREE.Vector3()).x || 1;
+    const m = new THREE.Mesh(geo, mat);
+    m.scale.setScalar(1 / ws);
+    m.position.set(x / ws, y / ws, z / ws);
+    m.rotation.x = rx;
+    m.frustumCulled = false;
+    bone.add(m);
+    return m;
+  };
+  // Cap: crown + brim + badge
+  put(bones.Head, new THREE.CylinderGeometry(0.115, 0.125, 0.09, 14), navy, 0, 0.17, 0.02);
+  put(bones.Head, new THREE.BoxGeometry(0.2, 0.012, 0.11), black, 0, 0.13, 0.15);
+  put(bones.Head, new THREE.BoxGeometry(0.03, 0.035, 0.01), metal, 0, 0.17, 0.14);
+  // Chest: shoulder radio (+ LED, antenna) and badge
+  put(bones.Spine2, new THREE.BoxGeometry(0.055, 0.1, 0.035), black, -0.17, 0.12, 0.13);
+  put(bones.Spine2, new THREE.CylinderGeometry(0.004, 0.004, 0.14, 6), black, -0.185, 0.22, 0.13);
+  const led = put(bones.Spine2, new THREE.SphereGeometry(0.01, 8, 6), new THREE.MeshBasicMaterial({ color: 0xff3322 }), -0.17, 0.18, 0.15);
+  put(bones.Spine2, new THREE.BoxGeometry(0.045, 0.055, 0.01), metal, 0.13, 0.12, 0.15);
+  // Duty belt, baton, holster, key ring
+  put(bones.Hips, new THREE.CylinderGeometry(0.19, 0.19, 0.05, 16), black, 0, 0.1, 0);
+  put(bones.Hips, new THREE.CylinderGeometry(0.014, 0.014, 0.34, 8), black, 0.2, -0.05, 0.02);
+  put(bones.Hips, new THREE.BoxGeometry(0.05, 0.14, 0.09), black, -0.2, 0.0, 0.03);
+  put(bones.Hips, new THREE.TorusGeometry(0.025, 0.005, 6, 12), metal, 0.1, 0.06, 0.17);
+  return led;
+}
+
 export function buildGuardModel({ light = true, shadows = false, tint = 0x7a8aa8 } = {}) {   // tint: navy security uniform
-  const ch = makeCharacter('guard', { shadows, tint });
+  let led = null;
+  const ch = makeCharacter('guard', { shadows, tint, onReady: (c, model) => { led = attachGuardGear(model); } });
   const g = ch.group;
 
   let spot = null, beam = null;
@@ -460,6 +561,7 @@ export function buildGuardModel({ light = true, shadows = false, tint = 0x7a8aa8
       const run = state === 'chase' || state === 'hunt';
       const gait = !moving ? 'idle' : run ? 'run' : 'walk';
       ch.pose({ x, z, facing: yaw, gait, speed: moving ? Math.max(speed, 0.6) : 0 });
+      if (led) led.material.color.setHex(Math.sin(now / 350) > 0.5 ? 0xff3322 : 0x330806);   // radio LED blinks
     },
   };
 }
