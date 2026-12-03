@@ -33,7 +33,8 @@ export const OverseerExtras = {
   _makeGuard(i) {
     const g = new GuardBrain(this.nav, {
       onDoor: id => { this.doorGuardT[id] = this.time; this._guardOpensDoor(id); },
-      onSpotted: gg => this._spotted(gg.name),
+      onSpotted: gg => this._radio(1.2, () => this._spotted(gg.name)),   // radio lag
+      onClear: (gg, kind, room) => this._guardClear(gg, kind, room),
       onCaught: gg => { if (this.over) return; this._guardBark(gg, 'caught'); this._endRound('overseer', 'The guard caught the thief.', 'guard', gg); },
       onCheckHide: (hideId, gg) => {
         const V = this.view;

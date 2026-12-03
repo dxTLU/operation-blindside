@@ -50,6 +50,13 @@ export const MSG = {
   BARK: 'bark',        // Overseer -> Thief: gi, line, x, z — a guard says something
   // Added in the realism update:
   NIGHT: 'night',      // Overseer -> Thief: ev ('clock' nt | 'truck' x,z | 'ident' by | 'police' eta)
+  NPC: 'npc',          // Overseer -> Thief: ni,k,x,z,yaw,m,on (5x/sec) | ev ("clatter"|"meow"), x, z
+  ROUTINE: 'routine',  // Overseer -> Thief: id, on — a scheduled routine starts/ends (delivery…)
+  TRACE: 'trace',      // Thief -> Overseer: k ("print"|"scuff"), x, z, yaw, a, side — a footprint
+  TAMPER: 'tamper',    // Thief -> Overseer: kind ("switch"|"breaker"), id, on — hands on the building
+  DRAFT: 'draft',      // Overseer -> Thief: id, angle — an AC draft moves a door
+  SPLICE: 'splice',    // Thief -> Overseer: id (camera), phase ("open"|"loop") — junction box splice
+  CIRCUIT: 'circuit',  // Overseer -> Thief: id, on — a breaker circuit's state
 };
 
 // ---- Tuning -----------------------------------------------------------------

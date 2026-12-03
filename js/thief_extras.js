@@ -102,11 +102,13 @@ export const ThiefExtras = {
   // ---------------------------------------------------------------------------
   /** Returns true if the message was handled here. */
   _handleExtra(m) {
+    if (this._handleRealism(m)) return true;
     switch (m.t) {
       case MSG.CAM: {
         const old = this.camYaw[m.id];
         this.camYaw[m.id] = m.yaw; this.camOn[m.id] = m.on !== false;
         this.world.setCameraYaw(m.id, m.yaw);
+        if (m.w !== undefined) this.world.setCameraWatched(m.id, !!m.w);   // status LED: someone is watching
         const c = layout.cameras.find(x => x.id === m.id);
         if (c && Math.abs(old - m.yaw) > 0.01 && Math.hypot(c.x - this.pos.x, c.z - this.pos.z) < 12 && this.time - (this.lastWhir[m.id] || 0) > 0.6) {
           this.lastWhir[m.id] = this.time;
@@ -195,7 +197,8 @@ export const ThiefExtras = {
         if (m.ev === 'caught') vol = 1;
         if (vol < 0.06) return true;
         audio.radio({ x: m.x, y: 1.6, z: m.z });
-        speak(m.line, { who: 'GUARD', volume: vol, dir: directionOf(m.x, m.z, this.pos.x, this.pos.z, this.yaw) });
+        speak(m.line, { who: m.who || 'GUARD', volume: vol, dir: directionOf(m.x, m.z, this.pos.x, this.pos.z, this.yaw) });
+        if (m.ev === 'witness') { this.panic = Math.min(1, this.panic + 0.15); this._hint(`${m.who || 'Someone'} saw you — they’re calling it in.`, 3000); }
         if (m.ev === 'chase') { this.panic = Math.min(1, this.panic + 0.1); if (vol > 0.25) audio.music?.sting('spotted'); }
         return true;
       }
@@ -221,6 +224,7 @@ export const ThiefExtras = {
     if (m.reinforced) this.world.setDoorReinforced(m.reinforced, true);
     if (m.msensor) this._onMSensor(m.msensor);
     if (m.blackout !== undefined && !!m.blackout !== this.blackout) this._setBlackout(!!m.blackout);
+    this._applyRealism(m);
     if (m.phase && !m.over) this._setPhase(m.phase, m.left, m);
   },
 
@@ -378,6 +382,8 @@ export const ThiefExtras = {
       const how = beam.h === 'high' ? 'HIGH BEAM — crouch to pass under' : 'LOW BEAM — hold X to step over slowly';
       return (this.mirrors || 0) > 0 && !this.heavy ? `${how} · hold E — mirror it (${this.mirrors} left)` : how;
     }
+    const rp = this._promptRealism();
+    if (rp !== null) return rp;
     const doorId = this._doorUnderCrosshair();
     if (doorId) {
       const door = this.world.doors[doorId];
@@ -396,7 +402,7 @@ export const ThiefExtras = {
       const front = { x: h.x + Math.cos(h.face) * 0.6, z: h.z + Math.sin(h.face) * 0.6 };
       if (Math.hypot(front.x - this.pos.x, front.z - this.pos.z) < 1.3 && this._lookingAt({ x: h.x, y: h.type === 'desk' ? 0.4 : 1.0, z: h.z }, 2, 0.45)) return `E — hide (${h.name.toLowerCase()})`;
     }
-    return '';
+    return this._vaultPrompt();
   },
 
   // ---------------------------------------------------------------------------

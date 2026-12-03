@@ -94,10 +94,16 @@
         <li><b>Doors:</b> aim at a door, <b>hold left mouse</b> and move the mouse sideways. Move it <b>slowly</b> — fast doors creak and the Overseer hears them.</li>
         <li>Steal the <b>gold bar</b> (heavy: no flashlight, no sprint) or the <b>documents</b> from the VAULT and bring them back to the green <b>EXIT</b> zone.</li>
         <li>Your microphone is bugged. The more you panic, the louder it transmits. Keep calm. Keep quiet.</li>
+        <li><b>Floors</b> carry sound differently: gravel and metal are loud, carpet is quiet, linoleum squeaks when you run. Your <b>load</b> (kg) slows you, makes you breathe harder and land heavier. <b>SPACE</b> vaults low furniture (not with the gold). Running into furniture is loud.</li>
+        <li><b>Evidence:</b> you track mud in from outside and scuff the dust in storage, the vault and the plant room. Doors you leave open and documents you take get noticed by guards and cameras.</li>
+        <li><b>Blend in:</b> staff work late, a driver delivers, a janitor cleans. Walk calmly in lit areas and a camera operator takes a long look before calling it. Running, crouching, a torch in a lit room, restricted rooms and loitering at secure doors give you away. Civilians who see you call it in.</li>
+        <li><b>Hands on the building:</b> <b>E</b> at a wall switch or the breaker panel kills lights (the terminal sees the change). <b>Hold E</b> at a camera's <b>junction box</b> to splice a loop into its feed for 45 s. A camera LED that's <b>solid</b> means someone is watching that feed right now.</li>
       </ul>
       <h3>OVERSEER</h3>
       <ul>
-        <li>You can't see the thief. Watch the <b>camera feeds</b>, <b>sensor pings</b> and listen to the <b>AUDIO INTERCEPT</b>.</li>
+        <li>You can't see the thief. This is a building-management terminal: <b>sensor nodes</b> (motion, door contacts, decibel meters, tripwires), <b>HVAC</b> readings, <b>2 CCTV feeds at a time</b> and the <b>AUDIO INTERCEPT</b>. Unwatched cameras only raise a motion (VMD) alarm. A watched camera needs a few seconds to identify someone who acts like staff.</li>
+        <li><b>Routine noise:</b> a late worker, a delivery, the shift change, the janitor, a stray cat, AC drafts, sensor faults. Verify before you act. Guards take time to answer the radio and to unlock doors.</li>
+        <li><b>Command line:</b> type <b>HELP</b> (e.g. <b>LOCK D3</b>, <b>PAGE GUARD SERVER</b>, <b>VIEW C3</b>, <b>HVAC CYCLE VAULT</b>, <b>LOCKDOWN EAST</b>). A sector lockdown knocks out the other wing's cameras; every locked maglock drains power.</li>
         <li>Everything costs <b>POWER</b> (recharges): light 5, lock 10, breaker 15, tripwire 15, ping 20, guard 10, alarm 25, gas 40, lockdown 60.</li>
         <li>Click a <b>room</b> to light it, <b>PING</b> it, <b>GAS</b> it (3 s warning, 5 s gas) or <b>SEND THE GUARD</b>. Click a <b>camera</b> to turn it or set it sweeping. Place <b>TRIPWIRES</b> across corridors.</li>
         <li><b>Prep (45 s):</b> 2 free tripwires, <b>reinforce</b> one door (can't be picked), aim cameras, set the guard to <b>ROAM</b> or <b>HOLD</b> a room. If a camera sees the Thief's drone, click it to destroy it.</li>
@@ -118,6 +124,10 @@
     <div id="hud-timer">CLEANERS 05:00 · --:--</div>
     <div id="hud-inv"></div>
     <div id="hud-intel"></div>
+    <div id="hud-sched"></div>
+    <div id="hud-load"><span id="hud-load-txt">LOAD 0.0 kg</span><div class="meter"><div id="hud-load-fill"></div></div></div>
+    <div id="hud-blend"></div>
+    <div id="splice" class="hidden"><div id="splice-title">SPLICING CCTV LINE</div><div class="meter"><div id="splice-fill"></div></div><div class="dim-hud">hold E · let go to stop</div></div>
     <div id="crosshair"></div>
     <div id="prompt"></div>
     <div id="hint"></div>
@@ -146,7 +156,8 @@
       <span id="ov-status" class="status">OFFLINE</span>
       <span id="ov-alert">CALM</span>
       <span id="ov-level" data-lvl="0">BUILDING: ROUTINE</span>
-      <span id="ov-night">01:30</span>
+      <span id="ov-night" style="display:none">01:30</span>
+      <span id="ov-time" title="Building clock and the next scheduled routine">23:00</span>
       <span id="ov-clock">SECURITY ETA 06:00</span>
     </header>
     <div id="ov-map"><canvas id="blueprint"></canvas><div id="ov-banner">INTRUDER CONFIRMED</div></div>
@@ -160,7 +171,8 @@
           <button class="btn" id="trap-twh" title="Height of the next beam you place. LOW: they can step over it slowly. HIGH: they can crouch under it.">BEAM: LOW ▁</button>
           <button class="btn danger" id="trap-alarm">ALARM</button>
           <button class="btn" id="trap-verify" title="Stand in for the monitoring centre: confirm a recent sighting on video and dispatch the police without waiting for the keyholder">VERIFY ALARM</button>
-          <button class="btn danger" id="trap-lockdown">LOCKDOWN ×1</button>
+          <button class="btn danger" id="trap-lockdown">LOCKDOWN WEST</button>
+          <button class="btn danger" id="trap-lockdown-e">LOCKDOWN EAST</button>
           <button class="btn danger" id="trap-blackout">BLACKOUT ×1</button>
           <button class="btn hidden" id="trap-backup">BACKUP GUARD</button>
           <button class="btn hidden" id="trap-sensor">MOVE SENSOR</button>
@@ -170,7 +182,8 @@
       <section id="ov-audio"><h3>AUDIO INTERCEPT</h3><canvas id="icpt" width="300" height="70"></canvas>
         <div class="stress-row"><span>STRESS</span><div class="meter"><div id="stress-fill"></div></div><b id="stress-val">0%</b></div>
         <div id="icpt-status" class="dim small">NO CARRIER</div></section>
-      <section id="ov-logwrap"><h3>EVENT LOG</h3><div id="log"></div></section>
+      <section id="ov-logwrap"><h3>EVENT LOG</h3><div id="log"></div>
+        <input id="ov-cmd" placeholder="&gt; command (type HELP)" autocomplete="off" spellcheck="false"></section>
     </div>
     <div class="scanlines"></div>
   </div>

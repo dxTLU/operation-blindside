@@ -32,11 +32,15 @@ To test online play on one machine, open two windows (not two tabs of one window
 
 **Thief:** `WASD` move · mouse look · `Shift` sprint · `Ctrl` toggle crouch (or hold `C`) · hold `X` step carefully (slow, quiet, over low beams) · `F` flashlight · `N` night vision / colour · `E` interact (loot, keycard, hide, pick a lock; hold on a beam to fit mirrors) · `G` throw a bottle · `Q` camera jammer · `SPACE` set a pin while picking · `ENTER` ready (prep) · `O` settings · `Esc` release the mouse (the pause screen has a SETTINGS button) · `F9` shadows on/off
 
+**Thief:** `WASD` move · mouse look · `Shift` sprint · `Ctrl` toggle crouch (or hold `C`) · `F` flashlight · `N` night vision / colour · `E` interact (loot, keycard, hide, pick a lock, light switch, breaker panel; **hold** at a CCTV junction box to splice a loop) · `G` throw a bottle · `Q` camera jammer · `SPACE` vault low furniture (set a pin while picking) · `ENTER` ready (prep) · `O` settings · `Esc` release the mouse (the pause screen has a SETTINGS button) · `F9` shadows on/off
+
 **Doors:** aim at a door, **hold the left mouse button** and move the mouse sideways. Faster than about 60°/s it creaks and the Overseer gets a noise ping. Locked doors rattle.
 
 **Scout drone (prep):** `WASD` drive · mouse aim the camera · `Shift` boost · `ENTER` ready.
 
-**Overseer:** click a door, light, breaker, camera or room on the map, then use the button in **SELECTED** (or press `Space`). The trap panel has **TRIPWIRE**, **ALARM**, **LOCKDOWN** (once), **BLACKOUT** (once) and, with the right loadout, **BACKUP GUARD** and **MOVE SENSOR**. In prep, **READY — START ROUND** ends planning early.
+**Overseer:** click a door, light, breaker, camera or room on the map, then use the button in **SELECTED** (or press `Space`). The trap panel has **TRIPWIRE**, **ALARM**, **LOCKDOWN** (once), **BLACKOUT** (once) and, with the right loadout, **BACKUP GUARD** and **MOVE SENSOR**. In prep, **READY — START ROUND** ends planning early. **LOCKDOWN** is per wing (WEST / EAST); **DELAY SHIFT** and **CANCEL DELIVERY** bend the night's schedule.
+
+**Overseer command line** (under the event log, type `HELP`): `LOCK D4`, `UNLOCK D4`, `LIGHT L3 OFF`, `BREAKER A OFF`, `CAM C2 SWEEP`, `VIEW C4`, `PAGE GUARD vault`, `SWEEP storage`, `HOLD sec`, `ROAM`, `PING vault`, `GAS plant`, `HVAC CYCLE janitor`, `LOCKDOWN EAST`, `ALARM`, `BLACKOUT`, `BACKUP`, `DELAY SHIFT`, `CANCEL DELIVERY`, `SCHEDULE`, `STATUS`. `↑`/`↓` walk the history.
 
 Crouch is a *toggle* on `Ctrl` so you never hold Ctrl while pressing W, which would close the tab. The page also asks before closing during a round.
 
@@ -157,7 +161,7 @@ Without bottles you have no bottles: everything the Thief carries is a choice.
 - **Reinforced doors** can't be picked. Go round the ring.
 - **Lockpicking:** press `E` at a locked door. A needle sweeps across a bar; press `SPACE` or click in the green zone to set each of the 3 pins (about 5–8 s in total). A miss makes a loud scrape the Overseer hears, and a pin slips. Keycard readers can't be picked.
 - **Bottles (`G`, loadout item):** you have 3. A thrown bottle smashes where it lands, and the Overseer hears glass breaking there. It also trips sound sensors and draws the guard. Use it as bait.
-- **The gold bar** takes two hands: no flashlight, no sprinting, 60% speed, it won't fit through the roof duct, it trips the silent alarm, and dropping it is loud.
+- **The gold bar** (12.4 kg) takes two hands: no flashlight, no sprinting, about 55% speed, no vaulting, it won't fit through the roof duct, it trips the silent alarm, and dropping it is loud.
 
 ### The Overseer
 
@@ -185,7 +189,39 @@ Turning cameras and switching on SWEEP are free.
 - **Cameras** can be turned (◀ ▶) or set to **SWEEP**. There are five: the north and south corridors, the east corridor (NV), the vault (NV) and the loading dock. **Night-vision cameras** see in the dark up to 6 m, and they see the Thief's **infrared lamp** at full range. That's the counter to night vision.
 - **The guard** is your avatar. It patrols, investigates noises (creaks, bottles, sprinting, picking a lock), and once it's suspicious enough it chases at a run. It sees farther in lit rooms and when the Thief's flashlight is on, and less far when they're crouched in the dark. It opens doors, even locked ones (it has keys), but can't fit in the roof duct. Furniture blocks its view; low furniture only hides a crouching Thief. It can **ROAM** or **HOLD** one room. Its bodycam is the last feed.
 - **The map** also shows furniture, this round's glass and loose panels, the open entrances (closed ones crossed out), reinforced doors (orange), keycard doors (red square) and the next sweep.
-- **Fog of war:** the Thief appears on the map only when a camera or the guard sees them. Pings, sensors, tripwires, noise and the AUDIO INTERCEPT give you the rest.
+- **No Thief icon.** The map is a building-management schematic: sensor nodes, door contacts, badge readers, decibel meters and HVAC readings. You learn *what* tripped, never *who*. A person is identified only on a CCTV feed you are actually watching, or by a guard over the radio.
+
+### Realism layer
+
+**The Thief**
+
+- **Floors and footsteps.** Each floor carries sound differently: gravel (entry, dock) > metal grating > hardwood (security office) > tile > linoleum (corridors, janitor; squeaks when you run) > concrete > carpet (offices). Loudness also scales with speed, soft shoes and load. The host's guards and decibel meters hear exactly that radius.
+- **Load.** Everything weighs something: bottles 0.5 kg, jammer 1.2, pick 0.3, spare battery 0.4, documents 0.8, gold 12.4. Weight slows you, drains stamina faster, makes you breathe harder (the bug hears it) and land heavier. You can't vault above 8 kg. Running with bottles makes them clink, and a hard landing can shake one loose to smash.
+- **Bumps and vaults.** Running into a desk, crate or rack thumps, and the Overseer's nearby decibel meter spikes. `SPACE` vaults low furniture, but the landing makes noise.
+- **Forensic traces.** On a wet night you track **mud** in through the main door or the dock for a few dozen steps. **Dust** in storage, the plant room and the vault shows every scuff, and crouching leaves fewer. Doors you leave ajar and documents that are missing are clues too. Guards and *watched* cameras find all of these.
+- **Blending in.** NPCs work late: an accounts worker, a delivery driver, a janitor and a cat. The HUD says **BLENDING IN** or what gives you away: RUNNING, CROUCHING, TORCH IN A LIT ROOM, IN THE DARK, RESTRICTED AREA, LOITERING near a secure door, CARRYING GOLD. A civilian who sees you looking wrong phones it in, after a delay.
+- **Hands on the building.**
+  - Wall **light switches** next to each room's door. The building system logs a local override.
+  - The **breaker panel** in the security office kills a circuit's lights *and* its sensors, but the panel trip is logged.
+  - **CCTV junction boxes** next to each camera: hold `E` for 4.5 s to splice a loop. The feed shows a moment of SIGNAL LOSS, then replays an empty frame for 45 s. The lid stays off afterwards.
+- **Camera cues.** You can hear camera servos whir when they pan. Each camera's status LED blinks slowly when idle and goes **fast red** while someone is watching that feed. Directly under a lens is a blind spot (1.5 m, 2 m crouched).
+- **The clock.** The bodycam timestamp is the building clock: 23:00 → 01:00 over one round. The HUD lists the next routines: office lights on a timer, the late worker leaving, a delivery with the dock shutter open, the guard shift change and the janitor's round. They're predictable to within a few minutes, and the Overseer can bend them.
+- **Eyes.** Guards' eyes adapt: when the lights die in their room they're half-blind for a few seconds, and when lights come on they're dazzled. Your night vision whites out when a light comes on.
+
+**The Overseer**
+
+- **Two feeds at a time.** Bandwidth allows only two picture-in-picture feeds (cameras or the guard bodycam), as low-fps monochrome with ghosting and lens glare. A torch pointed at a lens flares it out. Unwatched cameras only raise **VMD** (video motion detection) alarms. Cameras pan at a limited speed.
+- **Radio lag.** Paging a guard takes 1.5–3 s to be acknowledged. Guards walk there, stop to unlock locked doors, search, and **report back** ("room clear"). What they see reaches you over the radio, not instantly.
+- **False positives.** The cat trips motion sensors and knocks things over. AC drafts swing doors (contact alarms, creaks). The janitor's keycard swipes, backups, UPS self-tests, NTP sync and flaky sensors fill the log. The worker and driver trip sensors legitimately.
+- **Telemetry.**
+  - **Decibel meters** in the vault, server room, security office and storage show local spikes without the cause.
+  - **HVAC** shows each room's temperature and pressure. An exterior door, the dock shutter or the roof duct opening shows up as a cold, low-pressure anomaly. `HVAC CYCLE <room>` blows the vents (the Thief hears it).
+  - **Door contacts** exist only on D1, D10, D11, D12 and D13. Every other door's state is known only when a camera or guard last saw it (`?` = stale).
+- **Trade-offs.**
+  - A **sector lockdown** seals one wing, but the maglock surge takes the *other* wing's cameras offline for its duration.
+  - Every locked maglock draws power, so regen slows.
+  - Breakers also feed sensors.
+  - Delaying the shift change keeps the guard on patrol longer (⚡15). Cancelling the delivery keeps the dock shut (⚡10).
 
 ### Tripwires
 
@@ -253,7 +289,7 @@ The Overseer stands in for the centre's operator: while a call is open and the T
 - **Thief:**
   - The heartbeat jolts the camera, and the vignette pulses.
   - After an alarm your ears ring and your hearing is muffled.
-  - Footsteps sound different on concrete, metal grating and tile.
+  - Footsteps sound different on gravel, hardwood, linoleum, carpet, concrete, metal grating and tile.
   - The bodycam glitches when a camera locks onto you.
   - At max panic the view closes into a tunnel and BREATHE flashes on screen.
 - **Overseer:**
@@ -298,6 +334,9 @@ js/world.js     layout data + 3D world builder + collision
 js/thief.js     first-person controller, vision modes, battery, flashlight, doors, loot, panic
 js/thief_extras.js  hiding, bottles, keycard, lockpicking, tripwires, gas, timer, collapse
 js/thief_prep.js    loadout + prep phases, scout drone + intel, items (jammer, battery, shoes), floor hazards, guards, blackout
+js/thief_realism.js footsteps by floor/load, mud + dust traces, vaulting, bumps, switches/breakers, junction-box splicing, behaviour readout, NPC views
+js/realism.js   shared realism rules: surfaces, weights, building clock + routines, sectors, conspicuous behaviour, dB + HVAC
+js/npcs.js      civilians + the cat: host AI (CivilianBrain), witnesses, and their 3D views
 js/drone.js     the Thief's scout drone
 js/rules.js     loadout items and round scoring (bonuses, tiers)
 js/guard.js     guard AI (nav grid + A*, patrol/hold/investigate/sweep/hunt/chase/break), human eyes/ears, fatigue, breaks, memory, and its 3D model
@@ -309,6 +348,7 @@ js/hands.js     visible first-person hands (flashlight / documents / gold bar)
 js/settings.js  settings menu + saved preferences
 js/overseer.js  blueprint terminal, power, camera feeds, guards, controls, win rules
 js/overseer_extras.js  phases, prep tools, drone kill, sweeps, blackout, silent alarm, backup guard, scoring
+js/overseer_realism.js SCADA layer: PiP feed limits, radio lag, routines, NPCs, drafts + diagnostics, dB/HVAC, evidence, sector lockdown, command line
 js/postfx.js    bodycam shaders: night vision + colour, auto-exposure, motion blur
 js/audio.js     synthesized audio, HRTF 3D sound, room reverb, mic intercept
 ```
@@ -320,14 +360,18 @@ All messages are JSON `{ t, ...payload }`. The Overseer is the host and decides 
 | Type | Direction | Payload |
 |---|---|---|
 | `pos` | T → O (15/s, live only) | `x,y,z,yaw,moving,sprinting,panic,fl,h(hiding-spot id or 0),ir(NV lamp),cw(careful steps)` |
+
+| `pos` | T → O (15/s, live only) | `x,y,z,yaw,moving,sprinting,panic,fl,h(hiding-spot id or 0),ir(NV lamp),nr(last step radius m),ex(load effort),kg` |
 | `door` | T → O (≤10/s) | `id, angle` |
 | `lockDoor` | O → T | `id, locked, reinforced` |
 | `light` | O → T | `id, on` |
-| `trap` | O → T | `id` (`alarm`/`lockdown`) |
+| `trap` | O → T | `id` (`alarm`/`lockdown`), `sector` for a wing lockdown |
 | `loot` | T → O | `id, state` (`held`/`dropped`/`stolen`) |
 | `extract` | T → O | `item, exit` (entrance id) |
 | `caught` | O → T | – (legacy; rounds now end with `end`) |
 | `sensor` | T → O | `id` (sensor), or `id, kind:"noise", x, z` for creaks/drops/footsteps, or `id, kind:"mirror", x, z` (a beam was mirrored) |
+
+| `sensor` | T → O | `id` (sensor), or `id, kind:"noise", x, z, r` for creaks/drops/footsteps/bumps (`r` = metres it carries) |
 | `hello` / `welcome` | T → O / O → T | handshake; `welcome` carries `round, lights, locks, over` |
 | `restart` | O → T | `round` — new round in the same room |
 | `full` | O → T | room already has a Thief |
@@ -336,6 +380,10 @@ All messages are JSON `{ t, ...payload }`. The Overseer is the host and decides 
 | `cam` | O → T | `id, yaw, on` — camera turned, swept or switched |
 | `trip` | O → T | `id, x0,z0,x1,z1, h` (`low`/`high`), `bypassed` (`{x,z}` once mirrored) or `id, remove` — tripwires |
 | `guard` / `gdoor` | O → T | guard pose `gi,x,z,yaw,st,m,on,a` per guard (10 Hz; `a` = break activity) / a guard opens a door |
+
+| `cam` | O → T | `id, yaw, on, w` — camera turned, swept or switched; `w` = a terminal feed is watching it (status LED) |
+| `trip` | O → T | `id, x0,z0,x1,z1` or `id, remove` — tripwires |
+| `guard` / `gdoor` | O → T | guard pose `gi,x,z,yaw,st,m,on` per guard (10 Hz) / a guard opens a door |
 | `gas` | O → T | `room, phase` (`warn` / `on` / `off`) |
 | `sonar` | O → T | `room` — ping sweep (the Thief hears it) |
 | `timer` | O → T | `left, warn, response` — seconds until the cleaners (or, with `response`, the police) arrive |
@@ -350,3 +398,11 @@ All messages are JSON `{ t, ...payload }`. The Overseer is the host and decides 
 | `msensor` | O → T | `id, x, z, on` — the mobile motion sensor |
 | `night` | O → T | `ev`: `clock` (`nt`, live seconds, every 5 s) · `truck` (`x,z`) · `ident` (`by`) |
 | `lobby` / `ready` / `next` | both | ready-up, role swap, and the hand-off code for the next round |
+| `bark` | O → T | `gi, line, x, z, ev, who` — a guard (or a civilian witness, `gi:-1`) says something |
+| `npc` | O → T | `ni,k,x,z,yaw,m,on,f` NPC pose (5 Hz), or `ev` (`clatter`/`meow`), `x, z` |
+| `routine` | O → T | `id, on` — a scheduled routine starts/ends (`delivery` opens the dock); `hvac` with `room, x, z` |
+| `trace` | T → O | `k` (`print`/`scuff`), `x, z, yaw, a, side` — a footprint |
+| `tamper` | T → O | `kind` (`switch`/`breaker`), `id, on` — the Thief flipped a light switch or breaker |
+| `draft` | O → T | `id, angle` — an AC draft swings a door |
+| `splice` | T → O | `id, phase` (`open`/`loop`) — a CCTV junction box is opened / looped |
+| `circuit` | O → T | `id, on` — a breaker circuit's state |

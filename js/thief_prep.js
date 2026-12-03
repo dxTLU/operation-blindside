@@ -112,6 +112,7 @@ export const ThiefPrep = {
       this.staticFx = 1;
       this.time0 = this.time;
       if (!this.net) this._soloGuardStart();
+      this._realismLive();
       if (from) this._hint(`GO. In through the ${entranceById[this.entrance].name.toLowerCase()}. Out through any open exit.`, 4000);
       this._askLock();
     }
