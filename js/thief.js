@@ -831,11 +831,12 @@ export class Thief {
     const crawl = !!crawlAt(this.pos.x, this.pos.z, 0.35);
     if (crawl && !this.hintsShown.crawl) { this.hintsShown.crawl = true; this._hint('ROOF DUCT — crawling. Silent, slow, and no room for the gold.', 3500); }
     this.crouching = !this.hidden && (crawl || this.crouchToggle || !!k.KeyC);
+    this.careful = !this.crouching && !!k.KeyX;      // hold X: slow, deliberate steps
     const canSprint = !this.heavy && !this.exhausted && !this.crouching;
     if (k.ShiftLeft || k.ShiftRight) this.crouchToggle = false; // sprinting stands you up
-    this.sprinting = wantMove && canSprint && !!(k.ShiftLeft || k.ShiftRight) && iz < 0;
+    this.sprinting = wantMove && canSprint && !this.careful && !!(k.ShiftLeft || k.ShiftRight) && iz < 0;
 
-    let speed = this.crouching ? CFG.CROUCH_SPEED : this.sprinting ? CFG.SPRINT_SPEED : CFG.WALK_SPEED;
+    let speed = this.crouching ? CFG.CROUCH_SPEED : this.sprinting ? CFG.SPRINT_SPEED : this.careful ? CFG.CAREFUL_SPEED : CFG.WALK_SPEED;
     if (this.heavy) speed *= CFG.HEAVY_MULT;
     if (this.gasTime > 0) speed *= 0.75;
 
@@ -963,7 +964,7 @@ export class Thief {
         x: +this.pos.x.toFixed(2), y: +this.eye.toFixed(2), z: +this.pos.z.toFixed(2),
         yaw: +this.yaw.toFixed(3), moving: this.moving, sprinting: this.sprinting,
         panic: +this.panic.toFixed(2), fl: this.flashOn && !this.heavy,
-        h: this.hidden ? this.hidden.id : 0, ir: this.mode === 0 ? 1 : 0,
+        h: this.hidden ? this.hidden.id : 0, ir: this.mode === 0 ? 1 : 0, cw: this.careful && this.moving ? 1 : 0,
       });
     }
 

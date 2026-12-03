@@ -135,6 +135,7 @@ export const ThiefPrep = {
   _applyLoadout() {
     this.bottles = this.has('bottles') ? CFG.BOTTLES : 0;
     this.jams = this.has('jammer') ? 2 : 0;
+    this.mirrors = this.has('mirror') ? CFG.MIRRORS : 0;
     this.spareBatt = this.has('battery');
   },
 
@@ -413,6 +414,7 @@ export const ThiefPrep = {
     if (this.has('pick')) parts.push('FAST PICK');
     if (this.has('battery')) parts.push(this.spareBatt ? 'SPARE BATT' : 'SPARE BATT (USED)');
     if (this.has('shoes')) parts.push('SOFT SHOES');
+    if (this.has('mirror')) parts.push(`MIRRORS ×${this.mirrors} [hold E]`);
     return parts.join('  ·  ');
   },
 };

@@ -14,6 +14,7 @@ import * as THREE from 'three';
 import {
   buildWorld, layout, roomAt, roomById, doorById, wallSegments, barSegments, losBlocked,
   doorHinge, doorDir, DOOR_W, rollRoundSetup, tripwireAt, sealable, canReinforce, exitDoorsOf,
+  entranceById, distToSegment,
 } from './world.js';
 import { audio } from './audio.js';
 import { MSG, CFG, clamp, lerp, damp, toast } from './state.js';
@@ -47,6 +48,7 @@ export class Overseer {
     this.round = 1;
     this.selected = null;
     this.placing = false;        // tripwire placement mode
+    this.twHeight = 'low';       // height of the next beam: 'low' (ankle) or 'high' (waist)
 
     document.getElementById('overseer').classList.remove('hidden');
     this.root = document.getElementById('overseer');
@@ -327,7 +329,12 @@ export class Overseer {
     document.getElementById('trap-lockdown').onclick = () => this.lockdown();
     document.getElementById('trap-tripwire').onclick = () => {
       this.placing = this.placing === 'trip' ? false : 'trip';
-      if (this.placing) toast('Click a corridor or doorway to stretch a tripwire across it.', 2500);
+      if (this.placing) toast(`Click a corridor or doorway to stretch a ${this.twHeight.toUpperCase()} beam across it.`, 2500);
+    };
+    document.getElementById('trap-twh').onclick = () => {
+      this.twHeight = this.twHeight === 'low' ? 'high' : 'low';
+      toast(this.twHeight === 'low' ? 'LOW beam (ankle): they can step over it slowly. Sprinting or crouching trips it.'
+        : 'HIGH beam (waist): they can crouch under it. Walking upright trips it.', 2500);
     };
     document.getElementById('trap-blackout').onclick = () => this.blackout();
     document.getElementById('trap-backup').onclick = () => this.callBackup();
@@ -442,8 +449,12 @@ export class Overseer {
         [on ? 'CAMERA OFF' : 'CAMERA ON', 0, () => { this.camOn[s.id] = !on; this._sendCam(s.id, true); this.log(`${c.name} ${on ? 'offline' : 'online'}`); }],
       ];
     } else if (s.type === 'tripwire') {
-      title = `TRIPWIRE ${s.id}`; info = 'IR beam across the corridor. Breaks → alert. Dead in a blackout.';
+      const t = this.tripwires[s.id];
+      title = `TRIPWIRE ${s.id} · ${t.h === 'high' ? 'HIGH (waist)' : 'LOW (ankle)'}`;
+      info = t.h === 'high' ? 'IR beam at waist height. A crouching thief passes under it; walking upright breaks it. Dead in a blackout.'
+        : 'IR beam at ankle height. A thief stepping slowly over it passes; sprinting or crouch-shuffling breaks it. Dead in a blackout.';
       btns = [['REMOVE', 0, () => this.removeTripwire(s.id)]];
+      if (this.phase === 'prep') btns.push([t.h === 'high' ? 'MAKE LOW' : 'MAKE HIGH', 0, () => this.flipTripwire(s.id)]);
     }
     const html = btns.map((b, i) => {
       const short = b[1] > this.power;
@@ -570,15 +581,83 @@ export class Overseer {
     if (Object.keys(this.tripwires).length >= this._tripMax) { toast(`Max ${this._tripMax} tripwires — remove one first.`, 1800); return; }
     const free = this.phase === 'prep';
     if (free && this.prepTrips >= this._prepTripMax) { toast('Free prep tripwires used. More once the round starts (⚡).', 2000); return; }
+    if (!this._routeStillOpen(seg)) {
+      toast('That would seal the loot off from every open entrance. Beams must leave a way round.', 2600);
+      this.log('Beam rejected: it would block every route to the loot.');
+      return;
+    }
     if (!free && !this.spend(CFG.COST.tripwire)) return;
     if (free) this.prepTrips++;
     const id = 'TW' + (++this.twCount);
-    const tw = { id, ...seg, free };
+    const tw = { id, ...seg, free, h: this.twHeight };
     this.tripwires[id] = tw;
     this.world.addTripwire(tw);
     this.send({ t: MSG.TRIP, ...tw });
-    this.log(`TRIPWIRE ${id} armed in ${roomAt(x, z)?.name || '?'}`);
+    this.log(`TRIPWIRE ${id} (${tw.h.toUpperCase()}) armed in ${roomAt(x, z)?.name || '?'}`);
     audio.blip(900, 0.05, 0.08);
+  }
+
+  /**
+   * No total blocks: with `newBeam` added, can the loot room still be reached
+   * from every open entrance without crossing a beam? Uses the guards' nav
+   * grid with the cells along each beam marked unwalkable.
+   */
+  _routeStillOpen(newBeam) {
+    const loot = layout.lootRooms.find(l => l.room === this.setup?.lootRoom);
+    if (!loot) return true;
+    const beams = [...Object.values(this.tripwires).filter(b => !b.bypassed), newBeam];
+    const nav = this.nav, saved = nav.walk.slice();
+    for (let j = 0; j < nav.h; j++) for (let i = 0; i < nav.w; i++) {
+      const c = nav.center(i, j);
+      if (beams.some(b => distToSegment(c.x, c.z, b) < 0.4)) nav.walk[j * nav.w + i] = 0;
+    }
+    // Goals: just inside each doorway of the loot room (the loot itself sits
+    // among racks/desks the guards' grid can't reach).
+    const goals = exitDoorsOf(loot.room).map(d => {
+      for (const k of [0.7, -0.7]) {
+        const p = d.axis === 'x' ? { x: d.x, z: d.z + k } : { x: d.x + k, z: d.z };
+        if (roomAt(p.x, p.z)?.id === loot.room) return p;
+      }
+      return null;
+    }).filter(Boolean);
+    let ok = true;
+    for (const id of this.setup.entrances) {
+      const e = entranceById[id];
+      // The roof hatch spawns in the crawl duct (not on the guards' grid):
+      // start from where the duct drops into the janitor's closet instead.
+      const s = e.id === 'vent' ? { x: 4.6, z: 27.2 } : e.spawn;
+      const near = (a, b) => Math.hypot(a.x - b.x, a.z - b.z) < 0.8;
+      const reach = goals.some(g => { const p = nav.path(s.x, s.z, g.x, g.z); return p.length && near(p[p.length - 1], g); });
+      if (!reach) { ok = false; break; }
+    }
+    nav.walk.set(saved);
+    return ok;
+  }
+
+  /**
+   * BEAM MIRROR (Thief item): the beam is bypassed for the rest of the round.
+   * The receiver sees a brief flicker: a faint ping, not an alarm, and it
+   * doesn't count towards a police call. The beam still shows as armed.
+   */
+  _beamMirrored(m) {
+    const tw = this.tripwires[m.id];
+    if (!tw || tw.bypassed) return;
+    const at = Number.isFinite(m.x) ? { x: +m.x, z: +m.z } : { x: (tw.x0 + tw.x1) / 2, z: (tw.z0 + tw.z1) / 2 };
+    tw.bypassed = at;
+    this.world.setTripwireBypassed(m.id, at);
+    this.pings.push({ x: at.x, z: at.z, t: this.time, label: '~ FLICKER', color: 'rgba(255,48,48,0.45)', dur: 2 });
+    this.log(`${tw.id}: BEAM SIGNAL FLUCTUATION (receiver reading dipped for a moment).`);
+    this.events.push({ t: this.time, type: 'mirror', x: at.x, z: at.z, label: `Tripwire ${tw.id} flickered (beam mirrored)` });
+  }
+
+  /** Prep only: swap a beam between LOW and HIGH. */
+  flipTripwire(id) {
+    const t = this.tripwires[id];
+    if (!t || this.phase !== 'prep') return;
+    t.h = t.h === 'high' ? 'low' : 'high';
+    this.world.addTripwire(t);
+    this.send({ t: MSG.TRIP, ...t });
+    this.log(`TRIPWIRE ${id} now ${t.h.toUpperCase()}.`);
   }
 
   removeTripwire(id) {
@@ -644,9 +723,11 @@ export class Overseer {
       }
       case MSG.SENSOR: {
         if (this.phase !== 'live') break;
+        if (m.kind === 'mirror') { this._beamMirrored(m); break; }
         const s0 = layout.sensors.find(x => x.id === m.id);
         const s = s0?.mobile ? (this.msensor.on ? { ...s0, x: this.msensor.x, z: this.msensor.z } : null) : s0;
         const tw = this.tripwires[m.id];
+        if (tw?.bypassed) break;                       // mirrored: the receiver never sees the break
         if (this.blackoutT > 0 && tw && !s) break;     // tripwires are on mains; the alarm panel's sensors run on its battery
         if (s) {
           this.pings.push({ x: s.x, z: s.z, t: this.time, label: s.kind === 'motion' ? 'MOTION' : 'SOUND', color: COL.ping });
@@ -923,7 +1004,7 @@ export class Overseer {
         soft *= floorLoudness(V.x, V.z);          // carpet swallows steps, metal grating rings
         for (const g of this._activeGuards()) {
           if (T.sprinting && T.moving) g.hear(V.x, V.z, 9 * soft);
-          else if (T.moving && T.y > 1.3) g.hear(V.x, V.z, 3.2 * soft);
+          else if (T.moving && T.y > 1.3 && !T.cw) g.hear(V.x, V.z, 3.2 * soft);   // careful steps are near silent
         }
       }
       const ctx = {
@@ -1058,6 +1139,9 @@ export class Overseer {
     set('trap-tripwire', this.placing === 'trip' ? 'CLICK A CORRIDOR…' : prep ? `TRIPWIRE ${Math.min(this.prepTrips, this._prepTripMax)}/${this._prepTripMax} FREE` : `TRIPWIRE ${nTrip}/${this._tripMax}`,
       prep ? 0 : C.tripwire, this.phase === 'loadout' || (prep && this.prepTrips >= this._prepTripMax));
     $('trap-tripwire').classList.toggle('active', this.placing === 'trip');
+    const twh = `BEAM: ${this.twHeight === 'high' ? 'HIGH ▔' : 'LOW ▁'}`;
+    if ($('trap-twh').textContent !== twh) $('trap-twh').textContent = twh;
+    $('trap-twh').disabled = this.phase === 'loadout' || this.over;
     $('trap-backup').classList.toggle('hidden', !this._hasItem('backup'));
     set('trap-backup', this.backupUsed ? (this.backupT > 0 ? `BACKUP ${Math.ceil(this.backupT)}s` : 'BACKUP USED') : 'BACKUP GUARD ×1', C.backup, this.backupUsed || !live);
     $('trap-sensor').classList.toggle('hidden', !this._hasItem('sensor'));
@@ -1248,7 +1332,7 @@ export class Overseer {
       g.strokeStyle = COL.trip; g.lineWidth = 2; g.setLineDash([5, 3]);
       g.beginPath(); g.moveTo(X(t.x0), Z(t.z0)); g.lineTo(X(t.x1), Z(t.z1)); g.stroke(); g.setLineDash([]);
       g.fillStyle = COL.trip; g.font = `${Math.max(9, s * 0.26)}px monospace`;
-      g.fillText(id, X((t.x0 + t.x1) / 2 + 0.5), Z((t.z0 + t.z1) / 2));
+      g.fillText(`${id} ${t.h === 'high' ? 'HI' : 'LO'}`, X((t.x0 + t.x1) / 2 + 0.5), Z((t.z0 + t.z1) / 2));
       g.lineWidth = 1;
     }
     // Tripwire placement preview

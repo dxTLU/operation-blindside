@@ -176,7 +176,7 @@ export function showRoundEnd(o) {
 const EVENT_LABEL = {
   seen: 'Seen on CCTV', guard: 'Spotted by a guard', sensor: 'Sensor tripped', noise: 'Noise',
   loot: 'Loot lifted', key: 'Keycard used', pick: 'Lock forced', gas: 'Room gassed', caught: 'CAUGHT',
-  exit: 'Out of the building', blackout: 'Blackout', sweep: 'Guard sweep', jam: 'Camera jammed', lock: 'Door locked remotely',
+  exit: 'Out of the building', mirror: 'Beam mirrored', blackout: 'Blackout', sweep: 'Guard sweep', jam: 'Camera jammed', lock: 'Door locked remotely',
 };
 const esc = t => String(t).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 
@@ -228,7 +228,7 @@ function startReplay(canvas, path, events, entrances) {
   const total = path.length ? path[path.length - 1][2] : 1;
   const DUR = 9;   // seconds to play the whole round
   const t0 = performance.now();
-  const color = { report: '#ff8a3d', ident: '#ff2a2a', dispatch: '#ff2a2a', shift: '#7dd3ff', truck: '#ffd34d', seen: '#ff5a5a', sensor: '#ffb84d', noise: '#ffb84d', loot: '#ffd34d', key: '#3dff7a', hide: '#7dd3ff', pick: '#c08cff', gas: '#b4ff4d', caught: '#ff2a2a', exit: '#3dff7a', guard: '#ff8a3d', blackout: '#8888ff', sweep: '#ff8a3d', jam: '#c08cff' };
+  const color = { mirror: '#c08cff', report: '#ff8a3d', ident: '#ff2a2a', dispatch: '#ff2a2a', shift: '#7dd3ff', truck: '#ffd34d', seen: '#ff5a5a', sensor: '#ffb84d', noise: '#ffb84d', loot: '#ffd34d', key: '#3dff7a', hide: '#7dd3ff', pick: '#c08cff', gas: '#b4ff4d', caught: '#ff2a2a', exit: '#3dff7a', guard: '#ff8a3d', blackout: '#8888ff', sweep: '#ff8a3d', jam: '#c08cff' };
 
   const frame = () => {
     const k = ((performance.now() - t0) / 1000 % (DUR + 2)) / DUR;   // loop with a 2 s hold

@@ -9,7 +9,7 @@
 // Everything here uses `this` = the Thief instance.
 // =============================================================================
 import * as THREE from 'three';
-import { layout, roomAt, roomById, doorById, resolveCircle, WALL_H, segmentBlocked } from './world.js';
+import { layout, roomAt, roomById, doorById, resolveCircle, WALL_H, segmentBlocked, beamHeight } from './world.js';
 import { speak, hush } from './barks.js';
 import { directionOf } from './captions.js';
 import { audio } from './audio.js';
@@ -40,6 +40,7 @@ export const ThiefExtras = {
     for (const c of layout.cameras) { this.camYaw[c.id] = c.yaw; this.camOn[c.id] = true; }
     this.lastWhir = {};
     this.twSide = {}; this.twCool = {};
+    this.mirroring = null;          // { id, t, x, z } fitting a beam mirror
     this.gasRoom = null; this.gasPhase = null;
     this.timeLeft = this.net ? null : CFG.ROUND_TIME;   // solo keeps its own clock
     this.stats = { time: 0, noise: 0, spotted: 0, power: 0, picks: 0, peakPanic: 0 };
@@ -267,6 +268,13 @@ export const ThiefExtras = {
   _interactExtra() {
     if (this.hidden) { this._exitHide(); return true; }
     if (this.picking) { this._cancelPick('Stopped picking.'); return true; }
+    // A beam in front of us (night vision only: it's infrared) + mirrors left?
+    const beam = this._beamUnderAim();
+    if (beam && (this.mirrors || 0) > 0 && !this.heavy) {
+      this.mirroring = { ...beam, t: 0 };
+      audio.click(0.12, 1800);
+      return true;
+    }
     if (this.held) return false;
     // A locked door in front of us?
     const doorId = this._doorUnderCrosshair();
@@ -297,6 +305,56 @@ export const ThiefExtras = {
     return false;
   },
 
+  /**
+   * The armed beam we're looking at, within reach ({id, h, x, z} = the point
+   * on the beam nearest to us), or null. Only in night vision: the beam is
+   * infrared, so without NV you can't aim at it (or tell its height).
+   */
+  _beamUnderAim() {
+    if (this.mode !== 0 || this.blackout || this.hidden) return null;
+    let best = null, bd = 1.6;
+    for (const id in this.world.tripwires) {
+      const t = this.world.tripwires[id].def;
+      if (t.bypassed) continue;
+      const ex = t.x1 - t.x0, ez = t.z1 - t.z0, len2 = ex * ex + ez * ez || 1e-9;
+      const u = Math.max(0.05, Math.min(0.95, ((this.pos.x - t.x0) * ex + (this.pos.z - t.z0) * ez) / len2));
+      const x = t.x0 + ex * u, z = t.z0 + ez * u, d = Math.hypot(x - this.pos.x, z - this.pos.z);
+      if (d < bd && this._lookingAt({ x, y: beamHeight(t.h), z }, 2.2, 0.75)) { bd = d; best = { id, h: t.h, x, z }; }
+    }
+    return best;
+  },
+
+  /** Did crossing beam `t` just now get past it without breaking it? */
+  _beamPassed(t) {
+    if (t.h === 'high') return this.crouching;                                   // ducked under
+    return !this.crouching && !this.sprinting && this.vel.length() < CFG.BEAM_STEP_MAX;   // stepped over, slowly
+  },
+
+  /** Holding E on a beam: fit the mirrors (3 s, standing still). */
+  _updateMirroring(dt) {
+    const M = this.mirroring;
+    if (!M) return;
+    const t = this.world.tripwires[M.id];
+    const k = this.keys;
+    let why = null;
+    if (!t || t.def.bypassed) why = '';
+    else if (!k.KeyE) why = 'Let go — the mirrors aren’t fitted.';
+    else if (k.KeyW || k.KeyA || k.KeyS || k.KeyD || this.moving) why = 'You moved — start again.';
+    else if (this.mode !== 0 || this.blackout) why = 'You can’t see the beam any more.';
+    if (why !== null) { this.mirroring = null; if (why) this._hint(why, 1500); return; }
+    M.t += dt;
+    if (M.t < CFG.MIRROR_TIME) return;
+    this.mirroring = null;
+    this.mirrors--;
+    this._updateInv();
+    const at = { x: +M.x.toFixed(2), z: +M.z.toFixed(2) };
+    this.world.setTripwireBypassed(M.id, at);
+    this._send({ t: MSG.SENSOR, id: M.id, kind: 'mirror', ...at });
+    audio.click(0.2, 2600);
+    this._hint(`Beam mirrored. ${this.mirrors} mirror${this.mirrors === 1 ? '' : 's'} left. It flickered on their panel.`, 2500);
+    this.events.push({ t: this.time, type: 'mirror', x: M.x, z: M.z });
+  },
+
   /** Is the camera looking at point p (within `dist` m, dot > `minDot`)? */
   _lookingAt(p, dist, minDot) {
     const eye = this.camera.position;
@@ -311,6 +369,15 @@ export const ThiefExtras = {
   _promptText() {
     if (this.hidden) return 'E — leave hiding spot';
     if (this.picking) return '';
+    if (this.mirroring) {
+      const k = Math.min(1, this.mirroring.t / CFG.MIRROR_TIME), n = 10;
+      return `FITTING MIRRORS ${'▮'.repeat(Math.round(k * n))}${'▯'.repeat(n - Math.round(k * n))} — keep holding E, don’t move`;
+    }
+    const beam = this._beamUnderAim();
+    if (beam) {
+      const how = beam.h === 'high' ? 'HIGH BEAM — crouch to pass under' : 'LOW BEAM — hold X to step over slowly';
+      return (this.mirrors || 0) > 0 && !this.heavy ? `${how} · hold E — mirror it (${this.mirrors} left)` : how;
+    }
     const doorId = this._doorUnderCrosshair();
     if (doorId) {
       const door = this.world.doors[doorId];
@@ -510,19 +577,29 @@ export const ThiefExtras = {
     }
     this._updateProjectiles(dt);
 
-    // Tripwires: crossing the beam line trips it (unless hidden or the power is out)
+    this._updateMirroring(dt);
+
+    // Tripwires: crossing the beam line trips it, unless hidden, the power is
+    // out, it's mirrored, or you got past it the right way: under a HIGH beam
+    // crouching, over a LOW beam upright and slowly (not sprinting, not
+    // crouch-shuffling through it).
     for (const id in this.world.tripwires) {
       if (this.blackout) { this.twSide[id] = undefined; continue; }
       const t = this.world.tripwires[id].def;
+      if (t.bypassed) { this.twSide[id] = undefined; continue; }
       const ex = t.x1 - t.x0, ez = t.z1 - t.z0, len2 = ex * ex + ez * ez;
       const side = Math.sign(ex * (this.pos.z - t.z0) - ez * (this.pos.x - t.x0));
       const u = ((this.pos.x - t.x0) * ex + (this.pos.z - t.z0) * ez) / len2;
       const prev = this.twSide[id];
       this.twSide[id] = side;
-      if (prev !== undefined && side !== prev && side !== 0 && u > -0.05 && u < 1.05 && !this.hidden && (this.twCool[id] || 0) < this.time) {
-        this.twCool[id] = this.time + 3;
-        this._send({ t: MSG.SENSOR, id });
-        if (this.mode === 0) this._hint('You broke a beam.', 1500);
+      if (prev !== undefined && side !== prev && side !== 0 && u > -0.05 && u < 1.05 && !this.hidden) {
+        if (this._beamPassed(t)) {
+          if (this.mode === 0) this._hint(t.h === 'high' ? 'Under the beam.' : 'Over the beam.', 1000);
+        } else if ((this.twCool[id] || 0) < this.time) {
+          this.twCool[id] = this.time + 3;
+          this._send({ t: MSG.SENSOR, id });
+          if (this.mode === 0) this._hint(t.h === 'high' ? 'You walked into a HIGH beam — should have crouched.' : 'You broke a LOW beam — step over it slowly (hold X).', 2000);
+        }
       }
     }
 

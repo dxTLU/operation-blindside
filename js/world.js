@@ -571,6 +571,16 @@ export function rayToWall(x, z, dx, dz, max = 8) {
   return Math.max(0, best - WALL_T / 2);
 }
 
+/** Beam height above the floor for a tripwire's `h` ('low' | 'high'). */
+export const beamHeight = h => (h === 'high' ? 1.1 : 0.25);
+
+/** Shortest distance from (x,z) to the segment {x0,z0,x1,z1}. */
+export function distToSegment(x, z, s) {
+  const ex = s.x1 - s.x0, ez = s.z1 - s.z0, len2 = ex * ex + ez * ez || 1e-9;
+  const u = Math.max(0, Math.min(1, ((x - s.x0) * ex + (z - s.z0) * ez) / len2));
+  return Math.hypot(x - (s.x0 + ex * u), z - (s.z0 + ez * u));
+}
+
 /** Tripwire across the narrow way at (x,z): returns {x0,z0,x1,z1} or null. */
 export function tripwireAt(x, z) {
   const room = roomAt(x, z);
@@ -1396,25 +1406,53 @@ export function buildWorld(scene, { shadows = true } = {}) {
   world.setRound(rollRoundSetup());   // a default until the host says otherwise
 
   // ---- Tripwires (Overseer-placed IR laser beams across corridors) ----
+  // A beam is LOW (ankle, step over it slowly) or HIGH (waist, crouch under).
+  // Both kinds use the same floor-to-waist posts, so only night vision shows
+  // which height the beam itself is at.
   world.tripwires = {};
   const beamMat = new THREE.MeshBasicMaterial({ color: 0xff2020, transparent: true, opacity: 0.85 });
-  const emitterGeo = new THREE.BoxGeometry(0.08, 0.12, 0.08);
+  const postGeo = new THREE.BoxGeometry(0.06, 1.3, 0.06);
+  postGeo.translate(0, 0.65, 0);
+  const mirrorMat = new THREE.MeshStandardMaterial({ color: 0xd8dde4, roughness: 0.05, metalness: 1 });
   world.addTripwire = (tw) => {
     world.removeTripwire(tw.id);
     const g = new THREE.Group();
+    const y = beamHeight(tw.h);
     const len = Math.hypot(tw.x1 - tw.x0, tw.z1 - tw.z0);
     const beam = new THREE.Mesh(new THREE.CylinderGeometry(0.004, 0.004, len, 4), beamMat.clone());
     beam.rotation.z = Math.PI / 2;
     const holder = new THREE.Group();
     holder.add(beam);
-    holder.position.set((tw.x0 + tw.x1) / 2, 0.35, (tw.z0 + tw.z1) / 2);
+    holder.position.set((tw.x0 + tw.x1) / 2, y, (tw.z0 + tw.z1) / 2);
     holder.rotation.y = -Math.atan2(tw.z1 - tw.z0, tw.x1 - tw.x0);
     g.add(holder);
     for (const [ex, ez] of [[tw.x0, tw.z0], [tw.x1, tw.z1]]) {
-      const e = new THREE.Mesh(emitterGeo, darkMetal); e.position.set(ex, 0.35, ez); g.add(e);
+      const e = new THREE.Mesh(postGeo, darkMetal); e.position.set(ex, 0, ez); g.add(e);
     }
     scene.add(g);
-    world.tripwires[tw.id] = { def: tw, group: g, beam };
+    world.tripwires[tw.id] = { def: tw, group: g, beam, holder };
+    if (tw.bypassed) world.setTripwireBypassed(tw.id, tw.bypassed);
+  };
+  /**
+   * BEAM MIRROR: two small mirrors clipped in front of the receiver bounce the
+   * beam back on itself, so the gap behind them is free. `at` = {x,z} where
+   * the Thief fitted them (they sit on the beam line).
+   */
+  world.setTripwireBypassed = (id, at) => {
+    const t = world.tripwires[id];
+    if (!t || t.mirror) return;
+    t.def.bypassed = at;
+    const y = beamHeight(t.def.h);
+    const m = new THREE.Group();
+    for (const dy of [-0.05, 0.05]) {
+      const plate = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.07, 0.01), mirrorMat);
+      plate.position.set(0, dy, 0); plate.rotation.y = dy > 0 ? 0.6 : -0.6;
+      m.add(plate);
+    }
+    m.position.set(at.x, y, at.z);
+    m.rotation.y = -Math.atan2(t.def.z1 - t.def.z0, t.def.x1 - t.def.x0) + Math.PI / 2;
+    t.group.add(m);
+    t.mirror = m;
   };
   world.removeTripwire = (id) => {
     const t = world.tripwires[id];
@@ -1427,8 +1465,8 @@ export function buildWorld(scene, { shadows = true } = {}) {
   world.setTripwireVisibility = (nv, powered = true) => {
     for (const id in world.tripwires) {
       const t = world.tripwires[id];
-      t.beam.visible = powered;
-      t.beam.material.opacity = nv ? 0.9 : 0.06;
+      t.beam.visible = powered && nv;            // infrared: invisible to the naked eye
+      t.beam.material.opacity = 0.9;
     }
   };
 

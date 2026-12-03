@@ -15,6 +15,7 @@ export const THIEF_ITEMS = [
   { id: 'pick',    name: 'FAST LOCKPICK',    key: 'E', desc: 'Two pins instead of three, and a wider sweet spot.' },
   { id: 'battery', name: 'SPARE NV BATTERY', key: '',  desc: 'A second full night-vision charge, swapped in when the first dies.' },
   { id: 'shoes',   name: 'SOFT SHOES',       key: '',  desc: 'Quieter footsteps. Sprinting carries half as far and glass barely crunches.' },
+  { id: 'mirror',  name: 'BEAM MIRRORS ×2',  key: 'E',  desc: 'In night vision, aim at a tripwire and hold E for 3 s, standing still: the beam is bypassed for the rest of the round. The Overseer sees a faint flicker.' },
 ];
 
 export const OVERSEER_ITEMS = [

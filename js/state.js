@@ -63,6 +63,10 @@ export const CFG = {
   WALK_SPEED: 2.6,
   SPRINT_SPEED: 4.8,
   CROUCH_SPEED: 1.3,
+  CAREFUL_SPEED: 1.1,   // hold X: upright, slow, high steps (over low beams)
+  BEAM_STEP_MAX: 1.8,   // faster than this over a LOW beam breaks it
+  MIRROR_TIME: 3,       // seconds holding E to mirror a beam
+  MIRRORS: 2,
   HEAVY_MULT: 0.6,      // speed multiplier while carrying the gold bar
   PLAYER_RADIUS: 0.3,
   EYE_STAND: 1.65,

@@ -30,7 +30,7 @@ To test online play on one machine, open two windows (not two tabs of one window
 
 ## Controls
 
-**Thief:** `WASD` move · mouse look · `Shift` sprint · `Ctrl` toggle crouch (or hold `C`) · `F` flashlight · `N` night vision / colour · `E` interact (loot, keycard, hide, pick a lock) · `G` throw a bottle · `Q` camera jammer · `SPACE` set a pin while picking · `ENTER` ready (prep) · `O` settings · `Esc` release the mouse (the pause screen has a SETTINGS button) · `F9` shadows on/off
+**Thief:** `WASD` move · mouse look · `Shift` sprint · `Ctrl` toggle crouch (or hold `C`) · hold `X` step carefully (slow, quiet, over low beams) · `F` flashlight · `N` night vision / colour · `E` interact (loot, keycard, hide, pick a lock; hold on a beam to fit mirrors) · `G` throw a bottle · `Q` camera jammer · `SPACE` set a pin while picking · `ENTER` ready (prep) · `O` settings · `Esc` release the mouse (the pause screen has a SETTINGS button) · `F9` shadows on/off
 
 **Doors:** aim at a door, **hold the left mouse button** and move the mouse sideways. Faster than about 60°/s it creaks and the Overseer gets a noise ping. Locked doors rattle.
 
@@ -133,12 +133,13 @@ The winner gets **100 points plus style bonuses**, shown ✔/✗ on the score sc
 | **Fast lockpick** | 2 pins instead of 3, wider sweet spot | **Mobile sensor** | a motion sensor you can move anywhere (free in prep, ⚡10 later) |
 | **Spare NV battery** | a second full charge, swapped in automatically | **Fast recharge** | power refills 40% faster |
 | **Soft shoes** | quieter steps; sprinting carries half as far; glass barely crunches | | |
+| **Beam mirrors ×2** (hold `E`) | bypass a tripwire for the rest of the round (see *Tripwires*) | | |
 
 Without bottles you have no bottles: everything the Thief carries is a choice.
 
 ### Prep (45 s)
 
-- **Overseer:** place **2 free tripwires** (3 with the item), **reinforce one door** (locked and can't be picked; never the only door of a room), aim the cameras, and set the guard to **ROAM** or **HOLD** a room (select a room → GUARD: HOLD HERE). Locks, lights, gas and traps wait for the round. Power doesn't recharge in prep.
+- **Overseer:** place **2 free tripwires** (3 with the item; pick LOW or HIGH, and flip a placed one with MAKE LOW / MAKE HIGH), **reinforce one door** (locked and can't be picked; never the only door of a room), aim the cameras, and set the guard to **ROAM** or **HOLD** a room (select a room → GUARD: HOLD HERE). Locks, lights, gas and traps wait for the round. Power doesn't recharge in prep.
 - **Thief:** your body waits at your entrance. You drive a small, **noisy** scout drone that slips under doors and through the open roof duct. When its camera sees the **keycard** or the **loot room** (its red reader or the loot), it's marked with a label that shows through walls for the rest of the round, and the HUD lists your intel. If a security camera or a guard sees the drone, the Overseer can **click it on the map to destroy it**. Guards and sound sensors hear it buzz. `ENTER` = ready.
 
 ### "Oh no" moments
@@ -172,7 +173,7 @@ The Overseer has one **POWER** meter (max 100, starting at 40, refilling at abou
 | Backup guard | 20 | Loadout item. Once, for 30 s |
 | Blackout | 30 | Once per round. 8 s, your cameras too |
 | Circuit breaker | 15 | Kills or restores a group of lights |
-| Tripwire | 15 | Up to 3 (4 with the item); the first 2–3 are free in prep. Click TRIPWIRE, then a corridor or doorway. The beam is infrared, so the Thief sees it clearly only through night vision |
+| Tripwire | 15 | Up to 3 (4 with the item); the first 2–3 are free in prep. Set **BEAM: LOW / HIGH**, click TRIPWIRE, then a corridor or doorway. A beam that would cut the loot room off from every open entrance is refused |
 | Ping | 20 | Radar sweep of a room. Shows contact if the Thief is moving or panicking there |
 | Alarm | 25 | Also signals the monitoring centre (weak on its own) |
 | Verify alarm | 35 | Only while the monitoring centre has a call open and the Thief was seen in the last 20 s. Dispatches the police at once |
@@ -185,6 +186,17 @@ Turning cameras and switching on SWEEP are free.
 - **The guard** is your avatar. It patrols, investigates noises (creaks, bottles, sprinting, picking a lock), and once it's suspicious enough it chases at a run. It sees farther in lit rooms and when the Thief's flashlight is on, and less far when they're crouched in the dark. It opens doors, even locked ones (it has keys), but can't fit in the roof duct. Furniture blocks its view; low furniture only hides a crouching Thief. It can **ROAM** or **HOLD** one room. Its bodycam is the last feed.
 - **The map** also shows furniture, this round's glass and loose panels, the open entrances (closed ones crossed out), reinforced doors (orange), keycard doors (red square) and the next sweep.
 - **Fog of war:** the Thief appears on the map only when a camera or the guard sees them. Pings, sensors, tripwires, noise and the AUDIO INTERCEPT give you the rest.
+
+### Tripwires
+
+Every beam has an answer, and every answer costs the Thief something.
+
+- **Height.** The Overseer picks **LOW** (ankle, 0.25 m) or **HIGH** (waist, 1.1 m) for each beam with the BEAM toggle next to TRIPWIRE, and can flip a placed beam during prep.
+  - **LOW:** step over it upright and slowly (hold `X`, under 1.8 m/s; carrying the gold is slow enough). Walking at full pace, sprinting or crouch-shuffling through it breaks it.
+  - **HIGH:** crouch under it. Walking upright breaks it.
+- **Only night vision shows the beam.** It's infrared: invisible in colour mode, and both kinds sit between identical floor-to-waist posts, so the height can't be read from the posts either. Checking costs NV battery, and the Overseer has to guess how the Thief will come through. In NV the crosshair prompt names the beam's height.
+- **Beam mirrors** (Thief loadout item, 2 per round). In NV, aim at a beam within reach and **hold `E` for 3 s** without moving. The mirrors clip onto the beam and it's bypassed for the rest of the round. Moving, letting go or switching out of NV cancels. You can't do it while carrying the gold (both hands). The Overseer gets a faint **BEAM SIGNAL FLUCTUATION** ping and log line: information, not an alarm, and it never counts towards a police call. The beam still looks armed on their map. Removing it and placing a new one (⚡15) re-arms that spot, and the mirrors are visible on CCTV.
+- **No total blocks.** A beam is refused if, with the beams already armed, it would leave no beam-free route from any open entrance to a doorway of the loot room. The ring always keeps a way round.
 
 ### The building at night
 
@@ -307,7 +319,7 @@ All messages are JSON `{ t, ...payload }`. The Overseer is the host and decides 
 
 | Type | Direction | Payload |
 |---|---|---|
-| `pos` | T → O (15/s, live only) | `x,y,z,yaw,moving,sprinting,panic,fl,h(hiding-spot id or 0),ir(NV lamp)` |
+| `pos` | T → O (15/s, live only) | `x,y,z,yaw,moving,sprinting,panic,fl,h(hiding-spot id or 0),ir(NV lamp),cw(careful steps)` |
 | `door` | T → O (≤10/s) | `id, angle` |
 | `lockDoor` | O → T | `id, locked, reinforced` |
 | `light` | O → T | `id, on` |
@@ -315,14 +327,14 @@ All messages are JSON `{ t, ...payload }`. The Overseer is the host and decides 
 | `loot` | T → O | `id, state` (`held`/`dropped`/`stolen`) |
 | `extract` | T → O | `item, exit` (entrance id) |
 | `caught` | O → T | – (legacy; rounds now end with `end`) |
-| `sensor` | T → O | `id` (sensor), or `id, kind:"noise", x, z` for creaks/drops/footsteps |
+| `sensor` | T → O | `id` (sensor), or `id, kind:"noise", x, z` for creaks/drops/footsteps, or `id, kind:"mirror", x, z` (a beam was mirrored) |
 | `hello` / `welcome` | T → O / O → T | handshake; `welcome` carries `round, lights, locks, over` |
 | `restart` | O → T | `round` — new round in the same room |
 | `full` | O → T | room already has a Thief |
 | `ping` | both | heartbeat every 2 s |
 | `pick` / `keycard` | T → O | `id` — lock picked open / keycard used on a door |
 | `cam` | O → T | `id, yaw, on` — camera turned, swept or switched |
-| `trip` | O → T | `id, x0,z0,x1,z1` or `id, remove` — tripwires |
+| `trip` | O → T | `id, x0,z0,x1,z1, h` (`low`/`high`), `bypassed` (`{x,z}` once mirrored) or `id, remove` — tripwires |
 | `guard` / `gdoor` | O → T | guard pose `gi,x,z,yaw,st,m,on,a` per guard (10 Hz; `a` = break activity) / a guard opens a door |
 | `gas` | O → T | `room, phase` (`warn` / `on` / `off`) |
 | `sonar` | O → T | `room` — ping sweep (the Thief hears it) |
