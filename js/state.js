@@ -19,6 +19,7 @@ export const MSG = {
   // Housekeeping messages (not gameplay):
   HELLO: 'hello',      // Thief -> Overseer when the connection opens
   WELCOME: 'welcome',  // Overseer -> Thief reply, carries current lights/locks
+  PONG: 'pong',        // host's instant reply to a Thief ping (works while its tab is throttled)
   PING: 'ping',        // both ways every 2 s so we notice dropped connections
   RESTART: 'restart',  // Overseer -> Thief: start a new round (same room)
   FULL: 'full',        // Overseer -> extra Thief: room already has a Thief

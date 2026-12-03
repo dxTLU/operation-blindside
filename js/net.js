@@ -321,7 +321,8 @@ export class Net {
     let msg = data;
     if (typeof data === 'string') { try { msg = JSON.parse(data); } catch { return; } }
     if (!msg || typeof msg.t !== 'string') return;
-    if (msg.t === MSG.PING) return;
+    if (msg.t === MSG.PONG) return;
+    if (msg.t === MSG.PING) { if (this.role === 'host' && this.transport === 'peer') this.send({ t: MSG.PONG }); return; }
     if (msg.t === MSG.FULL) { this.full = true; this.onStatus('full', 'That room already has a Thief.'); return; }
     if (msg.t === MSG.WELCOME) this.welcomed = true;
     this.onMessage(msg);
