@@ -45,6 +45,7 @@ export const OverseerExtras = {
         }
         return false;
       },
+      onNotice: gg => { if (this.live) this._guardBark(gg, 'challenge'); },
       onFixStart: (gg, f) => { if (this.live) this._guardBark(gg, f.type === 'light' ? 'lightsoff' : 'radioon'); },
       onFixDone: (gg, f) => {
         if (!this.live) return;
@@ -79,7 +80,7 @@ export const OverseerExtras = {
   /** A guard says something: the host speaks it on the radio and sends it to the Thief. */
   _guardBark(g, event, vars = {}) {
     if (!this.live && event !== 'caught') return;
-    const urgent = event === 'chase' || event === 'caught' || event.startsWith('report') || ['sorry', 'shiftout', 'shiftin', 'truck'].includes(event);
+    const urgent = event === 'chase' || event === 'challenge' || event === 'caught' || event.startsWith('report') || ['sorry', 'shiftout', 'shiftin', 'truck'].includes(event);
     if (!urgent && this.time - (g.lastBark ?? -99) < 5) return;
     const line = pickBark(event, vars);
     if (!line) return;

@@ -12,6 +12,7 @@ import { settings } from './settings.js';
 
 export const BARKS = {
   investigate: ['What was that?', 'Hello? Someone there?', 'I heard something.', 'Who’s there?', 'Hm. Better check that out.'],
+  challenge:   ['Hey! Who’s that?', 'Hello? Hold on…', 'Hey — you there!', 'Who’s there?', 'What the…?'],
   chase:       ['Hey! Stop right there!', 'Intruder! I see you!', 'Freeze!', 'Got eyes on the intruder!', 'Don’t move!'],
   lost:        ['Where did you go?', 'Lost visual. Searching.', 'I know you’re in here.', 'You can’t hide forever.'],
   search:      ['On site. Checking the room.', 'Control, I’m here. Looking around.', 'Nothing yet. Keep looking.'],

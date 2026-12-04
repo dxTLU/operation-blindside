@@ -15,6 +15,7 @@ import { layout, roomById, entranceById, segmentBlocked } from './world.js';
 import { SWITCHES, RADIOS, RADIO_RANGE, RADIO_EVERY } from './realism.js';
 import { audio } from './audio.js';
 import { MSG, CFG, clamp, lerp, requestLock } from './state.js';
+import { pickBark, speak } from './barks.js';
 import { buildGuardModel, GuardBrain, NavGrid } from './guard.js';
 import { Drone, DRONE_EYE } from './drone.js';
 import { cleanLoadout, scoreRound } from './rules.js';
@@ -354,6 +355,7 @@ export const ThiefPrep = {
         const door = this.world.doors[id];
         if (door && door.angle < 60) { this.world.setDoorAngle(id, 95); this.doorDirty.add(id); }
       },
+      onNotice: gg => { const l = pickBark('challenge'); if (l) speak(l, { who: 'GUARD', volume: 0.8 }); },
       onSpotted: () => { this.stats.spotted++; this._hint('SPOTTED — RUN OR HIDE!', 2500); },
       onFixDone: (gg, f) => {
         if (f.type === 'light') { this.world.setLight(f.id, true); delete this.lightTamperSolo[f.id]; }

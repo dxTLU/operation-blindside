@@ -473,6 +473,7 @@ export class GuardBrain {
       if (crouched && !T.fl) range *= 0.65;               // crouched
       range *= 0.6 + 0.4 * v;                             // tired eyes
       range *= TUNE.visionRange;
+      if (!act) range = Math.max(range, crouched && !T.fl ? 2.2 : 3.0);   // a person in front of you is noticed even in the dark
       if (act === 'phone') range *= 0.3;                  // looking at the screen
       if (act === 'coffee') range *= 0.75;
       if (act === 'toilet') range = Math.min(range, 2);   // in a cubicle
@@ -492,8 +493,11 @@ export class GuardBrain {
         if (this.time - (this._seenT ?? -99) > 0.5) this.graceLeft = TUNE.grace;
         this._seenT = this.time;
         let grace = false;
-        if (this.graceLeft > 0 && d >= 1.6 && this.state !== 'chase') { this.graceLeft -= dt; grace = true; }
-        let gain = d < 5 ? 2.5 : 1.0 + (T.moving ? 0.5 : 0);
+        if (this.graceLeft > 0 && this.state !== 'chase') {
+          if (d < 1.6) this.graceLeft = Math.min(this.graceLeft, TUNE.grace * 0.35);   // face to face: barely a beat
+          this.graceLeft -= dt; grace = true;
+        }
+        let gain = d < 3 ? 5 : d < 5 ? 2.5 : 1.0 + (T.moving ? 0.5 : 0);
         gain *= (0.5 + 0.5 * v) * (this.glimpse ? 0.4 : 1) * TUNE.suspicionRate;
         // Someone walking like they work here takes a while to register as a threat.
         if (!ctx.consp && d > 4 && this.state !== 'chase') gain *= 0.3;
@@ -513,6 +517,16 @@ export class GuardBrain {
       this.sees = true;
     }
     if (!this.sees) this.suspicion = Math.max(0, this.suspicion - 0.25 * dt);
+    // Noticed someone: stop, turn to face them, and challenge before it turns into a chase.
+    this.noticing = !!(this.sees && T && this.state !== 'chase' && this.state !== 'leaving');
+    if (this.noticing) {
+      let dy = Math.atan2(T.z - this.z, T.x - this.x) - this.yaw;
+      dy = Math.atan2(Math.sin(dy), Math.cos(dy));
+      this.yaw += dy * Math.min(1, dt * 7);
+      this.lookBase = this.yaw;
+      if (this.activity) this.rouse();
+      if (!this._challenged) { this._challenged = true; this.hooks.onNotice?.(this); }
+    } else if (!this.sees && this.suspicion < 0.05) this._challenged = false;
 
     if (this.sees && this.suspicion >= 1 && this.state !== 'chase') {
       this.activity = null;
@@ -539,6 +553,7 @@ export class GuardBrain {
       this.state = 'patrol'; this.path = []; this.wait = 0.6; this.searchLeft = 0;
     }
     let speed = (GUARD_SPEED[this.state] || 1.3) * TUNE.guardSpeed;
+    if (this.noticing) speed = 0;                 // frozen for a moment: "hang on…"
     // A locked door in the way: the guard has keys, but it takes a moment.
     if (this.unlockT > 0) { this.unlockT -= dt; this.moving = false; return; }
     if (ctx.locks && this.path.length) {
@@ -641,7 +656,9 @@ export class GuardBrain {
         const here = roomAt(this.x, this.z)?.id; if (here) this.mem.rooms[here] = this.time;
       }
       this.wait -= dt;
-      this.yaw = this.lookBase + Math.sin((this.time) * 1.4) * 0.9;
+      this.glanceT = (this.glanceT ?? 0) - dt;
+      if (this.glanceT <= 0) { this.glanceT = 1.1 + Math.random() * 2.2; this.glanceTo = (Math.random() - 0.5) * 1.8; }
+      this.yaw += (this.lookBase + (this.glanceTo || 0) - this.yaw) * Math.min(1, dt * 3);
       if (this.wait <= 0.05) {
         const searching = ['investigate', 'dispatched', 'search', 'hunt'].includes(this.state);
         if (searching && this.searchLeft > 0) {
