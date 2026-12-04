@@ -13,6 +13,7 @@
 //   * Reacts to Overseer messages: lights, door locks, traps, caught.
 // =============================================================================
 import * as THREE from 'three';
+import { TUNE } from './tune.js';
 import { buildWorld, layout, resolveCircle, roomAt, doorHinge, doorDir, DOOR_W, losBlocked, rollRoundSetup, entranceById, exitAt, crawlAt, exitDoorsOf } from './world.js';
 import { BodycamFX } from './postfx.js';
 import { audio } from './audio.js';
@@ -21,7 +22,9 @@ import { Hands } from './hands.js';
 import { settings, onSettings, QUALITY, openSettings, settingsOpen } from './settings.js';
 import { ThiefExtras } from './thief_extras.js';
 import { ThiefPrep } from './thief_prep.js';
+import { ThiefRealism } from './thief_realism.js';
 import { hideRoundEnd } from './match.js';
+import { floorLoudness, nightClock } from './security.js';
 
 const NV_DRAIN = 1 / 90;      // full battery lasts 90 s of night vision
 const NV_RECHARGE = 1 / 150;  // and takes 150 s to refill in colour mode
@@ -100,6 +103,7 @@ export class Thief {
     this._buildFlashlight();
     this._initExtras();        // hiding, bottles, keycard, lockpick, guard… (thief_extras.js)
     this._initPrep();          // loadout, prep, drone, items, hazards (thief_prep.js)
+    this._initRealism();       // footsteps, load, traces, switches, splicing, NPCs (thief_realism.js)
     this._updateInv();
     this._bindInput();
     onSettings(s => this._applySettings(s));
@@ -293,6 +297,7 @@ export class Thief {
       }
       if ((e.code === 'ControlLeft' || e.code === 'ControlRight') && !e.repeat) this.crouchToggle = !this.crouchToggle;
       if (e.code === 'Space' && this.picking) { e.preventDefault(); this.lockpick.attempt(); return; }
+      if (e.code === 'Space' && !e.repeat) this.tryVault();
       if (e.code === 'KeyF' && !e.repeat && !this.hidden) this.toggleFlashlight();
       if (e.code === 'KeyG' && !e.repeat) this.throwBottle();
       if (e.code === 'KeyQ' && !e.repeat) this.useJammer();
@@ -536,24 +541,32 @@ export class Thief {
   // Noise & sensors
   // ---------------------------------------------------------------------------
   /** Something loud happened at (x,z): tell the Overseer (rate-limited per key). */
-  _noise(x, z, key, cooldown = 1.5, broadcast = true) {
+  _noise(x, z, key, cooldown = 1.5, broadcast = true, r = 8) {
     if ((this.lastNoise[key] || -99) + cooldown > this.time) return;
     this.lastNoise[key] = this.time;
-    // broadcast=false: only nearby SOUND sensors can pick it up (footsteps).
-    if (broadcast) { this._send({ t: MSG.SENSOR, id: key, kind: 'noise', x: +x.toFixed(2), z: +z.toFixed(2) }); this.stats.noise++; }
-    this.noiseEvents.push({ x, z, t: this.time });
+    // broadcast=false: only nearby SOUND sensors can pick it up. r = how far it carries (m): the host's guards and decibel meters use it.
+    if (broadcast) { this._send({ t: MSG.SENSOR, id: key, kind: 'noise', x: +x.toFixed(2), z: +z.toFixed(2), r: +r.toFixed(1) }); this.stats.noise++; }
+    this.noiseEvents.push({ x, z, t: this.time, key, r });
   }
 
   _updateSensors() {
     this.noiseEvents = this.noiseEvents.filter(n => this.time - n.t < 0.5);
-    const quiet = this.has('shoes') ? 0.5 : 1;
     for (const s of this._liveSensors()) {
       if ((this.sensorCooldown[s.id] || 0) > this.time) continue;
       const d = Math.hypot(this.pos.x - s.x, this.pos.z - s.z);
       let trip = false;
-      if (s.kind === 'motion') trip = !this.hidden && d < s.r && this.moving && !(this.crouching && this.vel.length() < 1.0);
-      else trip = (d < s.r * quiet && this.sprinting && this.moving) ||
-        this.noiseEvents.some(n => Math.hypot(n.x - s.x, n.z - s.z) < s.r);
+      if (s.kind === 'motion') {
+        // A PIR sensor sees heat moving ACROSS its zones far better than
+        // straight towards it: walking directly at one barely registers.
+        if (!this.hidden && d < s.r && this.moving) {
+          const rx = (this.pos.x - s.x) / Math.max(d, 0.01), rz = (this.pos.z - s.z) / Math.max(d, 0.01);
+          const radial = Math.abs(this.vel.x * rx + this.vel.y * rz), across = Math.abs(this.vel.x * rz - this.vel.y * rx);
+          trip = d < 0.7 || across + 0.2 * radial > (this.crouching ? 1.0 : 0.6);
+        }
+      } else {
+        // Acoustic glass-break detector: how far each noise carries (r) is set where it is made.
+        trip = this.noiseEvents.some(n => Math.hypot(n.x - s.x, n.z - s.z) < s.r + (n.r ?? 8) * 0.6);
+      }
       if (trip) {
         this.sensorCooldown[s.id] = this.time + 3;
         this._send({ t: MSG.SENSOR, id: s.id });
@@ -567,6 +580,7 @@ export class Thief {
   interact() {
     if (this.phase !== 'live') return;
     if (this._interactExtra()) return;       // hide / pick / keycard
+    if (this._interactRealism()) return;     // switches, breakers, junction boxes
     if (this.held) { this._drop(); return; }
     const fwd = new THREE.Vector3();
     this.camera.getWorldDirection(fwd);
@@ -656,6 +670,10 @@ export class Thief {
           if (myRoom && myRoom.id === L.room) this.panic = Math.min(1, this.panic + 0.2);   // lights die around you
           else if (this._nearRoomOf(m.id)) this.panic = Math.min(1, this.panic + 0.1);
         }
+        if (!wasOn && m.on && this.mode === 0 && roomAt(this.pos.x, this.pos.z)?.id === L?.room) {
+          this.staticFx = 1; this.kick += 0.02;     // night vision blooms out
+          this._hint('Lights on — your night vision whites out. N for colour.', 2000);
+        }
         break;
       }
       case MSG.LOCK: {
@@ -683,7 +701,7 @@ export class Thief {
           this.kick += 0.03;
         } else if (m.id === 'lockdown') {
           audio.slam({ x: this.pos.x + 3, y: 1.5, z: this.pos.z }); this.panic = Math.min(1, this.panic + 0.3);
-          this._hint('LOCKDOWN — every door is sealed.', 3000);
+          this._hint(m.sector ? `LOCKDOWN — the ${m.sector.toUpperCase()} WING maglocks just slammed.` : 'LOCKDOWN — every door is sealed.', 3000);
         }
         break;
       case MSG.CAUGHT:
@@ -755,6 +773,7 @@ export class Thief {
   reset() {
     this._resetExtras();
     this._initPrep();
+    this._initRealism();
     this.world.setBlackout(false);
     hideRoundEnd();
     const s = entranceById.main.spawn;
@@ -809,7 +828,7 @@ export class Thief {
 
     // ---- Movement input ----
     let ix = 0, iz = 0;
-    if (locked && !this.grab && !this.hidden && !this.picking) {
+    if (locked && !this.grab && !this.hidden && !this.picking && !this.vaulting && !this.splicing) {
       if (k.KeyW) iz -= 1; if (k.KeyS) iz += 1;
       if (k.KeyA) ix -= 1; if (k.KeyD) ix += 1;
     }
@@ -818,12 +837,13 @@ export class Thief {
     const crawl = !!crawlAt(this.pos.x, this.pos.z, 0.35);
     if (crawl && !this.hintsShown.crawl) { this.hintsShown.crawl = true; this._hint('ROOF DUCT — crawling. Silent, slow, and no room for the gold.', 3500); }
     this.crouching = !this.hidden && (crawl || this.crouchToggle || !!k.KeyC);
+    this.careful = !this.crouching && !!k.KeyX;      // hold X: slow, deliberate steps
     const canSprint = !this.heavy && !this.exhausted && !this.crouching;
     if (k.ShiftLeft || k.ShiftRight) this.crouchToggle = false; // sprinting stands you up
-    this.sprinting = wantMove && canSprint && !!(k.ShiftLeft || k.ShiftRight) && iz < 0;
+    this.sprinting = wantMove && canSprint && !this.careful && !!(k.ShiftLeft || k.ShiftRight) && iz < 0;
 
-    let speed = this.crouching ? CFG.CROUCH_SPEED : this.sprinting ? CFG.SPRINT_SPEED : CFG.WALK_SPEED;
-    if (this.heavy) speed *= CFG.HEAVY_MULT;
+    let speed = this.crouching ? CFG.CROUCH_SPEED : this.sprinting ? CFG.SPRINT_SPEED : this.careful ? CFG.CAREFUL_SPEED : CFG.WALK_SPEED;
+    speed *= this.speedMult;              // load: kit + loot (realism.js)
     if (this.gasTime > 0) speed *= 0.75;
 
     // Rotate input by yaw into world space
@@ -837,7 +857,7 @@ export class Thief {
     this.vel.y = lerp(this.vel.y, tz, acc);
 
     this.world.goldGate.disabled = !this.heavy;    // the gold bar doesn't fit into the duct
-    if (this.hidden) this.vel.set(0, 0);
+    if (this.hidden || this.vaulting) this.vel.set(0, 0);
     else {
       const p = { x: this.pos.x + this.vel.x * dt, z: this.pos.z + this.vel.y * dt };
       resolveCircle(p, CFG.PLAYER_RADIUS, this.world.colliders);
@@ -848,7 +868,7 @@ export class Thief {
 
     // ---- Stamina ----
     if (this.sprinting && this.moving) {
-      this.stamina -= CFG.STAMINA_DRAIN * dt;
+      this.stamina -= CFG.STAMINA_DRAIN * this.staminaMult * dt;
       if (this.stamina <= 0) { this.stamina = 0; this.exhausted = true; }
     } else {
       this.stamina = Math.min(1, this.stamina + CFG.STAMINA_REGEN * dt);
@@ -884,12 +904,13 @@ export class Thief {
     if (this.alarmTime > 0) rise += 0.05;
     rise += this._guardFear();
     let decay = this.hidden ? CFG.PANIC_HIDE_DECAY : this._isCalm() ? CFG.PANIC_CALM_DECAY : CFG.PANIC_DECAY;
+    decay *= TUNE.panicDecay;               // tuning knob (?tune=1)
     decay *= 1 - 0.5 * this.panic;          // adrenaline: high panic fades slower
     if (rise > 0) decay *= 0.3;             // can't calm down while something is scaring you
     this.panic = clamp(this.panic + (rise - decay) * dt, 0, 1);
 
     // ---- Eye height, head-bob, footsteps ----
-    this.eye = lerp(this.eye, this.crouching ? CFG.EYE_CROUCH : CFG.EYE_STAND, damp(10, dt));
+    if (!this.vaulting) this.eye = lerp(this.eye, this.crouching ? CFG.EYE_CROUCH : CFG.EYE_STAND, damp(10, dt));
     const bobFreq = this.sprinting ? 2.8 : this.crouching ? 1.4 : 2.0;   // steps per second
     const targetAmp = this.moving ? (this.sprinting ? 0.05 : this.crouching ? 0.015 : 0.03) : 0;
     this.bobAmp = lerp(this.bobAmp, targetAmp, damp(8, dt));
@@ -897,8 +918,8 @@ export class Thief {
       const prev = this.bobPhase;
       this.bobPhase += dt * bobFreq;
       if (Math.floor(prev) !== Math.floor(this.bobPhase)) {
-        audio.footstep({ sprint: this.sprinting, crouch: this.crouching, surface: here?.floor || 'concrete', vol: this.has('shoes') ? 0.45 : 1 });
-        if (this.sprinting && !this.has('shoes')) this._noise(this.pos.x, this.pos.z, 'steps', 0.6, false);
+        audio.footstep({ sprint: this.sprinting, crouch: this.crouching, surface: here?.floor || 'concrete', vol: (this.has('shoes') ? 0.45 : 1) * (1 + this.kg * 0.03) });
+        this._footstep(here);                 // loudness by floor/speed/shoes/load, mud + dust traces
         this._hazardStep();
       }
     }
@@ -923,13 +944,14 @@ export class Thief {
     if (this.alarmTime > 0) this.alarmTime -= dt;
 
     // ---- Audio that follows state ----
-    audio.breathUpdate(dt, this.panic, this.sprinting ? 1 - this.stamina * 0.5 : 0);
+    audio.breathUpdate(dt, this.panic, Math.min(1, (this.sprinting ? 1 - this.stamina * 0.5 : 0) + this.effort));
     audio.setMicPanic(this.panic);
 
     this._updateDoors(dt);
     this._updateHazards();
     this._updateSensors();
     this._updateExtras(dt);
+    this._updateRealism(dt);
     if (this.over) return;
 
     // ---- Win check: inside an open entrance's exit zone with loot ----
@@ -950,7 +972,8 @@ export class Thief {
         x: +this.pos.x.toFixed(2), y: +this.eye.toFixed(2), z: +this.pos.z.toFixed(2),
         yaw: +this.yaw.toFixed(3), moving: this.moving, sprinting: this.sprinting,
         panic: +this.panic.toFixed(2), fl: this.flashOn && !this.heavy,
-        h: this.hidden ? this.hidden.id : 0, ir: this.mode === 0 ? 1 : 0,
+        h: this.hidden ? this.hidden.id : 0, ir: this.mode === 0 ? 1 : 0, cw: this.careful && this.moving ? 1 : 0,
+        nr: +this.lastStepR.toFixed(1), ex: +this.effort.toFixed(2), kg: +this.kg.toFixed(1),
       });
     }
 
@@ -990,7 +1013,7 @@ export class Thief {
     for (const c of layout.cameras) {
       if (!this.camOn[c.id] || this._camJammed(c.id)) continue;
       const dx = this.pos.x - c.x, dz = this.pos.z - c.z, d = Math.hypot(dx, dz);
-      if (d > c.range) continue;
+      if (d > c.range || d < (this.crouching ? 2.0 : 1.5)) continue;   // blind spot under the lens
       let diff = Math.atan2(dz, dx) - this.camYaw[c.id];
       diff = Math.atan2(Math.sin(diff), Math.cos(diff));
       if (Math.abs(diff) > THREE.MathUtils.degToRad(c.fov / 2)) continue;
@@ -1085,10 +1108,11 @@ export class Thief {
     this._hudTimer = (this._hudTimer || 0) - dt;
     if (this._hudTimer <= 0) {
       this._hudTimer = 0.25;
+      // Bodycam timestamp: tonight's date and the in-game night clock (01:30 → 05:00).
       const t = new Date();
       const pad = n => String(n).padStart(2, '0');
       document.getElementById('hud-time').textContent =
-        `${t.getFullYear()}-${pad(t.getMonth() + 1)}-${pad(t.getDate())}  ${pad(t.getHours())}:${pad(t.getMinutes())}:${pad(t.getSeconds())}`;
+        `${t.getFullYear()}-${pad(t.getMonth() + 1)}-${pad(t.getDate())}  ${nightClock(this.phase === 'live' ? this.nightT || 0 : 0, true)}`;
     }
 
     // ---- HUD: vision mode + NV battery ----
@@ -1117,3 +1141,6 @@ export class Thief {
 Object.assign(Thief.prototype, ThiefExtras);
 // Loadout, prep + scout drone, items, floor hazards, guards (thief_prep.js).
 Object.assign(Thief.prototype, ThiefPrep);
+// Footsteps, load, traces, vaulting, switches, splicing, NPCs (thief_realism.js).
+// defineProperties keeps its getters live.
+Object.defineProperties(Thief.prototype, Object.getOwnPropertyDescriptors(ThiefRealism));

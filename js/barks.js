@@ -12,14 +12,30 @@ import { settings } from './settings.js';
 
 export const BARKS = {
   investigate: ['What was that?', 'Hello? Someone there?', 'I heard something.', 'Who’s there?', 'Hm. Better check that out.'],
+  challenge:   ['Hey! Who’s that?', 'Hello? Hold on…', 'Hey — you there!', 'Who’s there?', 'What the…?'],
   chase:       ['Hey! Stop right there!', 'Intruder! I see you!', 'Freeze!', 'Got eyes on the intruder!', 'Don’t move!'],
   lost:        ['Where did you go?', 'Lost visual. Searching.', 'I know you’re in here.', 'You can’t hide forever.'],
   search:      ['On site. Checking the room.', 'Control, I’m here. Looking around.', 'Nothing yet. Keep looking.'],
   hunt:        ['Silent alarm! Moving now.', 'Copy that, control. On my way.', 'Something’s wrong. Heading over.'],
   sweep:       ['Sweeping the {room}. Checking the lockers.', 'Routine sweep, {room}.', 'Control, starting on the {room}.'],
+  lightsoff:   ['Who turned the lights off?', 'Lights are out in here. Odd.', 'That switch again…'],
+  radioon:     ['Who left the radio on?', 'Hello? Is someone in here?', 'That radio wasn’t on a minute ago.'],
+  giveup:      ['Must be the pipes.', 'Nothing here. Probably nothing.', 'Hm. Nothing. Back to it.', 'Old building. Always creaking.'],
   idle:        ['All quiet.', 'Control, nothing to report.', 'Another long night…', 'Hate this place after dark.'],
   caught:      ['Got you!', 'Gotcha. Hands where I can see them!', 'Don’t you move!'],
   backup:      ['Backup on site. Where do you want me?', 'Second unit here.'],
+  // Routines, radio and reports (realism update)
+  checkin:     ['Control, all quiet my end.', 'Copy, control. Nothing to report.', 'Still here. Still bored.', 'Yeah, all good, control.'],
+  sorry:       ['Sorry, control — was on the other line.', 'Yeah, yeah, I’m here. Sorry.', 'Copy, copy. Had my hands full.'],
+  coffee:      ['Grabbing a coffee. Back in five.', 'Control, ten-minute break.', 'Kettle’s calling.'],
+  toilet:      ['Control, two minutes. Nature calls.', 'Back in a sec.'],
+  phone:       ['Hang on, my phone’s going.', 'Hi love… no, still at work.', 'Yeah? What now?'],
+  report_door: ['Control, this door was shut earlier.', 'That door wasn’t like that before…', 'Control, somebody’s moved this door.'],
+  report_loot: ['Control! The plinth is empty! It’s gone!', 'It’s gone — someone’s taken it!'],
+  report_prints: ['Wet footprints. Fresh ones.', 'Control, there are footprints here. Not mine.', 'Someone’s tracked water through here.'],
+  shiftout:    ['That’s me done. Shift change, control.', 'Clocking off. Relief’s on the way.'],
+  shiftin:     ['Relief on site. Right, let’s have a look round.', 'Evening, control. Fresh pair of eyes.'],
+  truck:       ['Copy, heading to the dock for the delivery.', 'Delivery? At this hour? On my way.'],
 };
 
 /** A random line for `event` ({room} is filled in). */

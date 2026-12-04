@@ -12,9 +12,11 @@
 // =============================================================================
 import * as THREE from 'three';
 import { layout, roomById, entranceById, segmentBlocked } from './world.js';
+import { SWITCHES, RADIOS, RADIO_RANGE, RADIO_EVERY } from './realism.js';
 import { audio } from './audio.js';
 import { MSG, CFG, clamp, lerp, requestLock } from './state.js';
-import { buildGuardModel } from './guard.js';
+import { pickBark, speak } from './barks.js';
+import { buildGuardModel, GuardBrain, NavGrid } from './guard.js';
 import { Drone, DRONE_EYE } from './drone.js';
 import { cleanLoadout, scoreRound } from './rules.js';
 import { showLoadout, hideLoadout } from './match.js';
@@ -57,6 +59,7 @@ export const ThiefPrep = {
     for (const gi in this.guardsT) this.guardsT[gi].model.group.visible = false;
     this.guardsT = {};
     this.guardView = null;
+    this.soloGuard = null;
     $('hud-intel').textContent = '';
     audio.droneUpdate(null);
   },
@@ -89,7 +92,7 @@ export const ThiefPrep = {
           if (!this.net) this._setPhase('prep');
         },
       });
-      this.loPanel.setStatus(this.net ? 'The Overseer is choosing too.' : 'Solo practice: no Overseer, no guard.');
+      this.loPanel.setStatus(this.net ? 'The Overseer is choosing too.' : 'Solo practice: one AI guard patrols. Stay quiet and out of sight.');
     } else if (p === 'prep') {
       hideLoadout();
       if (m.loadout) { this.loadout = cleanLoadout('thief', m.loadout); this._applyLoadout(); }
@@ -110,6 +113,8 @@ export const ThiefPrep = {
       audio.droneUpdate(null);
       this.staticFx = 1;
       this.time0 = this.time;
+      if (!this.net) this._soloGuardStart();
+      this._realismLive();
       if (from) this._hint(`GO. In through the ${entranceById[this.entrance].name.toLowerCase()}. Out through any open exit.`, 4000);
       this._askLock();
     }
@@ -135,6 +140,7 @@ export const ThiefPrep = {
   _applyLoadout() {
     this.bottles = this.has('bottles') ? CFG.BOTTLES : 0;
     this.jams = this.has('jammer') ? 2 : 0;
+    this.mirrors = this.has('mirror') ? CFG.MIRRORS : 0;
     this.spareBatt = this.has('battery');
   },
 
@@ -340,6 +346,68 @@ export const ThiefPrep = {
     G.model.group.visible = m.on !== 0;
   },
 
+  /** Solo practice: an AI guard patrols the building (online, the Overseer runs it). */
+  _soloGuardStart() {
+    this.nav ||= new NavGrid(this.world.colliders);
+    const caught = why => { if (!this.over) this._soloEnd(false, why); };
+    const g = this.soloGuard = new GuardBrain(this.nav, {
+      onDoor: id => {
+        const door = this.world.doors[id];
+        if (door && door.angle < 60) { this.world.setDoorAngle(id, 95); this.doorDirty.add(id); }
+      },
+      onNotice: gg => { const l = pickBark('challenge'); if (l) speak(l, { who: 'GUARD', volume: 0.8 }); },
+      onSpotted: () => { this.stats.spotted++; this._hint('SPOTTED — RUN OR HIDE!', 2500); },
+      onFixDone: (gg, f) => {
+        if (f.type === 'light') { this.world.setLight(f.id, true); delete this.lightTamperSolo[f.id]; }
+        else this._setRadioLocal(f.id, false);
+      },
+      onCaught: () => caught('The guard caught you.'),
+      onCheckHide: id => {
+        if (this.hidden && this.hidden.id === id && !this.over) { caught('A guard sweeping the room opened your hiding spot.'); return true; }
+        return false;
+      },
+    }, { id: 0, start: 'sec', name: 'GUARD' });
+    this._soloGuardSend = 0;
+    this._soloHear = 0;
+    this._soloRadioT = RADIO_EVERY;
+    this.lightTamperSolo = {};
+  },
+
+  _updateSoloGuard(dt) {
+    const g = this.soloGuard;
+    if (!g || this.net || this.over) return;
+    const T = { x: this.pos.x, z: this.pos.z, y: this.eye, fl: this.flashOn, hidden: !!this.hidden,
+      moving: this.moving, sprinting: this.sprinting };
+    this._soloHear -= dt;
+    if (this._soloHear <= 0) {
+      this._soloHear = 0.5;
+      const soft = this.has('shoes') ? 0.55 : 1;
+      if (T.sprinting && T.moving) g.hear(T.x, T.z, 9 * soft);
+      else if (T.moving && T.y > 1.3) g.hear(T.x, T.z, 3.2 * soft);
+    }
+    // Desk radios playing carry to the guard; lights I switched off get noticed.
+    this._soloRadioT -= dt;
+    if (this._soloRadioT <= 0) {
+      this._soloRadioT = RADIO_EVERY;
+      for (const r of RADIOS) if (this.radioOn?.[r.id]) g.hear(r.x, r.z, RADIO_RANGE);
+    }
+    const obs = {
+      now: this.time, doorGuardT: {}, loot: [], prints: [],
+      tampered: Object.keys(this.lightTamperSolo || {}).filter(id => this.world.lights[id] && !this.world.lights[id].on).map(id => {
+        const l = layout.lights.find(x => x.id === id), sw = SWITCHES.find(s => s && s.light === id);
+        return l && sw ? { light: id, room: l.room, sw } : null;
+      }).filter(Boolean),
+      radios: RADIOS.filter(r => this.radioOn?.[r.id]),
+    };
+    g.update(dt, T, {
+      obs,
+      doorAngles: this._doorAngles(),
+      litRoom: id => !this.blackout && layout.lights.some(l => l.room === id && this.world.lights[l.id]?.on),
+    });
+    this._soloGuardSend -= dt;
+    if (this._soloGuardSend <= 0) { this._soloGuardSend = 0.1; this._guardSnap(g.snapshot()); }
+  },
+
   _updateGuardView(dt) {
     let closest = null, best = Infinity;
     for (const gi in this.guardsT) {
@@ -413,6 +481,7 @@ export const ThiefPrep = {
     if (this.has('pick')) parts.push('FAST PICK');
     if (this.has('battery')) parts.push(this.spareBatt ? 'SPARE BATT' : 'SPARE BATT (USED)');
     if (this.has('shoes')) parts.push('SOFT SHOES');
+    if (this.has('mirror')) parts.push(`MIRRORS ×${this.mirrors} [hold E]`);
     return parts.join('  ·  ');
   },
 };

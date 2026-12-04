@@ -135,6 +135,7 @@ export function makeCharacter(kind, opts = {}) {
     }
     ch.ready = true;
     ch._play('idle');
+    opts.onReady?.(ch, model);
   };
   if (loaded[kind]) install(loaded[kind]);
   else preloadCharacter(kind).then(install);

@@ -16,6 +16,7 @@
 //   ?peerserver=my.host.com:9000/myapp   (self-hosted PeerJS server)
 //   ?turn=turn:turn.example.com:3478&turnuser=USER&turnpass=PASS
 // =============================================================================
+import { applyTune } from './tune.js';
 import { MSG, CFG, TURN_SERVERS, PEER_SERVER } from './state.js';
 
 const PREFIX = 'blindside-';
@@ -45,6 +46,7 @@ export async function loadRuntimeConfig() {
       if (c.peerServer && c.peerServer.host) RUNTIME.peerServer = c.peerServer;
       if (Array.isArray(c.turn)) RUNTIME.turn = c.turn.filter(t => t && t.urls);
       RUNTIME.lobby = !!c.lobby;
+      applyTune(c.tune);
     }
   } catch { /* no config: defaults */ }
   RUNTIME.loaded = true;
@@ -321,7 +323,8 @@ export class Net {
     let msg = data;
     if (typeof data === 'string') { try { msg = JSON.parse(data); } catch { return; } }
     if (!msg || typeof msg.t !== 'string') return;
-    if (msg.t === MSG.PING) return;
+    if (msg.t === MSG.PONG) return;
+    if (msg.t === MSG.PING) { if (this.role === 'host' && this.transport === 'peer') this.send({ t: MSG.PONG }); return; }
     if (msg.t === MSG.FULL) { this.full = true; this.onStatus('full', 'That room already has a Thief.'); return; }
     if (msg.t === MSG.WELCOME) this.welcomed = true;
     this.onMessage(msg);

@@ -234,6 +234,9 @@ class AudioEngine {
       metal:    { lp: 2600, thump: 0.6, ring: 1 },
       tile:     { lp: 3200, thump: 0.5, ring: 0 },
       carpet:   { lp: 450, thump: 0.8, ring: 0 },
+      gravel:   { lp: 5200, thump: 0.7, ring: 0, crunch: 1 },
+      hardwood: { lp: 1500, thump: 1.3, ring: 0, knock: 1 },
+      linoleum: { lp: 2200, thump: 0.6, ring: 0, squeak: 1 },
     }[surface] || { lp: 900, thump: 1, ring: 0 };
     const src = this.noise();
     const lp = ctx.createBiquadFilter();
@@ -251,6 +254,28 @@ class AudioEngine {
     o.frequency.exponentialRampToValueAtTime(45, t + 0.08);
     const og = ctx.createGain(); this.env(og, vol * 0.8 * S.thump, 0.003, 0.08);
     o.connect(og).connect(bus); o.start(t); o.stop(t + 0.12);
+    // Gravel / grit: a few extra granular crackles
+    if (S.crunch) {
+      for (let i = 0; i < 4; i++) {
+        const c = this.noise(), bp = ctx.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = 2500 + Math.random() * 3000; bp.Q.value = 3;
+        const cg = ctx.createGain(); this.env(cg, vol * 0.7, 0.002, 0.03, t + i * 0.018 + Math.random() * 0.01);
+        c.connect(bp).connect(cg).connect(bus); c.start(t + i * 0.018, Math.random(), 0.05);
+      }
+    }
+    // Hardwood: a hollow knock under the heel
+    if (S.knock) {
+      const k = ctx.createOscillator(); k.type = 'triangle'; k.frequency.value = 180 + Math.random() * 40;
+      const kg = ctx.createGain(); this.env(kg, vol * 0.5, 0.002, 0.06);
+      k.connect(kg).connect(bus); k.start(t); k.stop(t + 0.1);
+    }
+    // Linoleum: rubber soles squeal when you run
+    if (S.squeak && sprint && Math.random() < 0.6) {
+      const q = ctx.createOscillator(); q.type = 'sine';
+      const f0 = 1900 + Math.random() * 900;
+      q.frequency.setValueAtTime(f0, t); q.frequency.linearRampToValueAtTime(f0 * 1.25, t + 0.07);
+      const qg = ctx.createGain(); this.env(qg, vol * 0.35, 0.01, 0.07);
+      q.connect(qg).connect(bus); q.start(t); q.stop(t + 0.1);
+    }
     // Metal grating: a short inharmonic ring
     if (S.ring) {
       const base = 420 + Math.random() * 160;
@@ -260,6 +285,55 @@ class AudioEngine {
         r.connect(rg).connect(bus); r.start(t); r.stop(t + 0.3);
       });
     }
+  }
+
+  /** A door shifting on its own (an AC draft): a short, low hinge groan. */
+  draftCreak(pos) {
+    if (!this.ready) return;
+    const ctx = this.ctx, t = this.now;
+    const o = ctx.createOscillator(); o.type = 'sawtooth';
+    o.frequency.setValueAtTime(70 + Math.random() * 30, t);
+    o.frequency.linearRampToValueAtTime(110 + Math.random() * 60, t + 0.5);
+    o.frequency.linearRampToValueAtTime(80, t + 0.9);
+    const bp = ctx.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = 600; bp.Q.value = 6;
+    const g = ctx.createGain(); this.env(g, 0.12, 0.08, 0.9);
+    o.connect(bp).connect(g).connect(this.out(pos, 0.5));
+    o.start(t); o.stop(t + 1.1);
+  }
+
+  /** Something small and hard falls over (a tool, a box, the cat's doing). */
+  clatter(pos, vol = 0.5) {
+    if (!this.ready) return;
+    const ctx = this.ctx, t = this.now;
+    for (let i = 0; i < 5; i++) {
+      const at = t + i * (0.05 + Math.random() * 0.07);
+      const n = this.noise(), bp = ctx.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = 1500 + Math.random() * 2500; bp.Q.value = 4;
+      const g = ctx.createGain(); this.env(g, vol * (1 - i * 0.15), 0.002, 0.06, at);
+      n.connect(bp).connect(g).connect(this.out(pos, 0.5)); n.start(at, Math.random(), 0.1);
+    }
+  }
+
+  /** Bottles knocking together in the bag. */
+  clink(vol = 0.08) {
+    if (!this.ready) return;
+    const ctx = this.ctx, t = this.now;
+    [1, 1.47].forEach((m, i) => {
+      const o = ctx.createOscillator(); o.type = 'sine'; o.frequency.value = (2600 + Math.random() * 400) * m;
+      const g = ctx.createGain(); this.env(g, vol / (i + 1), 0.001, 0.12, t + i * 0.03);
+      o.connect(g).connect(this.out(null, 0.3)); o.start(t + i * 0.03); o.stop(t + 0.2);
+    });
+  }
+
+  /** The stray cat. */
+  meow(pos) {
+    if (!this.ready) return;
+    const ctx = this.ctx, t = this.now;
+    const o = ctx.createOscillator(); o.type = 'sawtooth';
+    o.frequency.setValueAtTime(520, t); o.frequency.linearRampToValueAtTime(780, t + 0.18); o.frequency.linearRampToValueAtTime(430, t + 0.55);
+    const f = ctx.createBiquadFilter(); f.type = 'bandpass'; f.Q.value = 5;
+    f.frequency.setValueAtTime(900, t); f.frequency.linearRampToValueAtTime(1700, t + 0.2); f.frequency.linearRampToValueAtTime(800, t + 0.55);
+    const g = ctx.createGain(); this.env(g, 0.15, 0.05, 0.55);
+    o.connect(f).connect(g).connect(this.out(pos, 0.4)); o.start(t); o.stop(t + 0.65);
   }
 
   /** Persistent creak voice; call creakUpdate(speed) every frame while dragging. */
@@ -865,15 +939,15 @@ class AudioEngine {
   }
 
   /** Overseer: louder/clearer with panic & sprinting; never fully silent. */
-  setInterceptLevel(panic, sprinting) {
+  setInterceptLevel(panic, sprinting, effort = 0) {
     const ic = this._ensureIntercept();
-    const g = 0.6 + panic * 2.4 + (sprinting ? 0.6 : 0);
+    const g = 0.6 + panic * 2.4 + (sprinting ? 0.6 : 0) + effort * 1.2;   // heavy load = heavy breathing
     ic.inGain.gain.setTargetAtTime(g, this.now, 0.15);
   }
 
   /** Overseer fallback (local test mode, no media): synthesize the breathing
    *  we would hear through the bug so the mechanic still reads. */
-  interceptFallbackBreath(dt, panic, sprinting) {
+  interceptFallbackBreath(dt, panic, sprinting, effort = 0) {
     const ic = this._ensureIntercept();
     if (ic.hasStream) {
       // Real mic arrived: silence the stand-in breathing for good.
@@ -887,7 +961,7 @@ class AudioEngine {
       n.connect(bp).connect(g).connect(ic.inGain); n.start();
       this._fbBreath = { g, phase: 0 };
     }
-    const drive = Math.max(panic, sprinting ? 0.6 : 0);
+    const drive = Math.max(panic, sprinting ? 0.6 : 0, effort * 0.8);
     this._fbBreath.phase += dt * (0.25 + drive * 0.9);
     const ph = this._fbBreath.phase % 1;
     const shape = ph > 0.45 && ph < 0.9 ? Math.sin((ph - 0.45) / 0.45 * Math.PI) : ph < 0.4 ? Math.sin(ph / 0.4 * Math.PI) * 0.5 : 0;

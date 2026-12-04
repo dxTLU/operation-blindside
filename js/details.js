@@ -80,7 +80,7 @@ const ROOM_SIGNS = {
  * @param scene
  * @param L         the layout
  * @param o         { wallSegments, WALL_H, WALL_T, mats: { metalMat, darkMetal }, shadows }
- * @returns { faulty: [light ids that should flicker badly] }
+ * @returns { faulty: [light ids that should flicker badly], puddles: [{x,z,r}] }
  */
 export function buildDetails(scene, L, o) {
   const { WALL_H, WALL_T, mats } = o;
@@ -227,6 +227,7 @@ export function buildDetails(scene, L, o) {
     polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2,
   });
   const wet = { dock: 4, plant: 3, janitor: 3, storage: 2, corrS: 1 };
+  const puddles = [];   // gameplay: stepping in one leaves wet footprints (evidence.js)
   for (const r of rooms) {
     const n = wet[r.id] ?? (r.floor === 'concrete' && rand() < 0.15 ? 1 : 0);
     for (let i = 0; i < n; i++) {
@@ -242,6 +243,7 @@ export function buildDetails(scene, L, o) {
         const m = new THREE.Mesh(new THREE.ShapeGeometry(shape, 6), puddleMat);
         m.rotation.x = -Math.PI / 2; m.rotation.z = rand() * Math.PI;
         m.position.set(x, 0.007, z); m.receiveShadow = !!o.shadows;
+        puddles.push({ x, z, r: base * 0.85 });
         group.add(m);
         break;
       }
@@ -282,5 +284,5 @@ export function buildDetails(scene, L, o) {
   // One corridor light (the one furthest from the entry) has a dying tube.
   const corr = L.lights.filter(l => rooms.find(r => r.id === l.room)?.corridor);
   const far = corr.sort((a, b) => Math.hypot(b.x, b.z) - Math.hypot(a.x, a.z))[0];
-  return { group, faulty: far ? [far.id] : [] };
+  return { group, faulty: far ? [far.id] : [], puddles };
 }

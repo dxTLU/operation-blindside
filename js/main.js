@@ -18,11 +18,13 @@ import { Overseer } from './overseer.js';
 import { settings, onSettings, initSettingsUI, openSettings } from './settings.js';
 import { newMatch, loadMatch, saveMatch, clearMatch, showBriefing } from './match.js';
 import { preloadCharacter } from './characters.js';
+import { initTuneOverlay } from './tune.js';
 
 // Start fetching the animated characters right away (the menu hides the wait).
 preloadCharacter('guard'); preloadCharacter('thief');
 
 initSettingsUI();
+initTuneOverlay();
 const configReady = loadRuntimeConfig();   // ./config.json (self-hosted servers)
 onSettings(s => { audio.setVolume(s.volume); audio.setMusicVolume(s.music); });
 /** Start audio (needs a click) at the saved volume. */

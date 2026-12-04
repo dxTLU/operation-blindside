@@ -19,6 +19,7 @@ export const MSG = {
   // Housekeeping messages (not gameplay):
   HELLO: 'hello',      // Thief -> Overseer when the connection opens
   WELCOME: 'welcome',  // Overseer -> Thief reply, carries current lights/locks
+  PONG: 'pong',        // host's instant reply to a Thief ping (works while its tab is throttled)
   PING: 'ping',        // both ways every 2 s so we notice dropped connections
   RESTART: 'restart',  // Overseer -> Thief: start a new round (same room)
   FULL: 'full',        // Overseer -> extra Thief: room already has a Thief
@@ -47,6 +48,15 @@ export const MSG = {
   MSENSOR: 'msensor',  // Overseer -> Thief: id, x, z, on — the mobile motion sensor
   // Added in the polish update:
   BARK: 'bark',        // Overseer -> Thief: gi, line, x, z — a guard says something
+  // Added in the realism update:
+  NIGHT: 'night',      // Overseer -> Thief: ev ('clock' nt | 'truck' x,z | 'ident' by | 'police' eta)
+  NPC: 'npc',          // Overseer -> Thief: ni,k,x,z,yaw,m,on (5x/sec) | ev ("clatter"|"meow"), x, z
+  ROUTINE: 'routine',  // Overseer -> Thief: id, on — a scheduled routine starts/ends (delivery…)
+  TRACE: 'trace',      // Thief -> Overseer: k ("print"|"scuff"), x, z, yaw, a, side — a footprint
+  TAMPER: 'tamper',    // Thief -> Overseer: kind ("switch"|"breaker"), id, on — hands on the building
+  DRAFT: 'draft',      // Overseer -> Thief: id, angle — an AC draft moves a door
+  SPLICE: 'splice',    // Thief -> Overseer: id (camera), phase ("open"|"loop") — junction box splice
+  CIRCUIT: 'circuit',  // Overseer -> Thief: id, on — a breaker circuit's state
 };
 
 // ---- Tuning -----------------------------------------------------------------
@@ -61,6 +71,10 @@ export const CFG = {
   WALK_SPEED: 2.6,
   SPRINT_SPEED: 4.8,
   CROUCH_SPEED: 1.3,
+  CAREFUL_SPEED: 1.1,   // hold X: upright, slow, high steps (over low beams)
+  BEAM_STEP_MAX: 1.8,   // faster than this over a LOW beam breaks it
+  MIRROR_TIME: 3,       // seconds holding E to mirror a beam
+  MIRRORS: 2,
   HEAVY_MULT: 0.6,      // speed multiplier while carrying the gold bar
   PLAYER_RADIUS: 0.3,
   EYE_STAND: 1.65,
@@ -91,7 +105,7 @@ export const CFG = {
   POWER_START: 40,
   POWER_REGEN: 2.2,     // per second (~45 s from empty to full)
   COST: { light: 5, breaker: 15, lock: 10, alarm: 25, gas: 40, lockdown: 60, ping: 20, tripwire: 15, guard: 10,
-    blackout: 30, sweep: 20, backup: 20, sensorMove: 10 },
+    blackout: 30, sweep: 20, backup: 20, sensorMove: 10, verify: 35 },
   LOCK_RECHARGE: 4,     // a single door can't be re-locked for 4 s
   GAS_WARN: 3,          // warning hiss before the gas
   GAS_TIME: 5,          // seconds of gas
@@ -110,8 +124,7 @@ export const CFG = {
   // "Oh no" moments
   SWEEP_EVERY: 60,      // a guard sweeps a random room every ~60 s
   BLACKOUT_TIME: 8,     // once per round: all power off (cameras too)
-  SILENT_ALARM: 30,     // gold lifted -> countdown on the Overseer's screen…
-  SECURITY_RESPONSE: 60, // …then security is at most this far out
+  // (the silent alarm now goes through the monitoring centre: security.js)
   BACKUP_TIME: 30,      // backup guard (Overseer loadout)
   JAM_TIME: 10,         // camera jammer (Thief loadout)
   RECHARGE_BONUS: 1.4,  // Overseer FAST RECHARGE loadout

@@ -17,7 +17,7 @@ run('guard catch sequence', async ({ browser, url, errs }) => {
   await until(th, () => window.blindside.game.phase === 'live');
   await game(th, () => { const g = window.blindside.game; g.pos.set(2.2, 0, 2.2); g.yaw = -1.6; });
   await ov.bringToFront();
-  await game(ov, () => { const g = window.blindside.game, G = g.guards[0]; G.x = 6; G.z = 2.2; G.yaw = Math.PI; G.state = 'investigate'; G.path = []; });
+  await game(ov, () => { const g = window.blindside.game, G = g.guards[0]; G.x = 6; G.z = 2.2; G.yaw = 0; G.state = 'investigate'; G.path = []; G.lookBase = 0; });
   await until(ov, () => [...document.querySelectorAll('#log div')].some(d => /GUARD:/.test(d.textContent)), null, 15000);
   check(true, 'guard bark is logged on the overseer');
   await game(ov, () => { const g = window.blindside.game, G = g.guards[0]; G.x = 3.4; G.z = 2.2; G.hooks.onCaught(G); });

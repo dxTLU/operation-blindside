@@ -9,13 +9,14 @@
 // Everything here uses `this` = the Thief instance.
 // =============================================================================
 import * as THREE from 'three';
-import { layout, roomAt, roomById, doorById, resolveCircle, WALL_H, segmentBlocked } from './world.js';
+import { layout, roomAt, roomById, doorById, resolveCircle, WALL_H, segmentBlocked, beamHeight } from './world.js';
 import { speak, hush } from './barks.js';
 import { directionOf } from './captions.js';
 import { audio } from './audio.js';
 import { MSG, CFG, clamp, lerp, damp } from './state.js';
 import { Lockpick } from './lockpick.js';
 import { showRoundEnd, setLobby, hideRoundEnd, saveMatch, hideLoadout } from './match.js';
+import { Footprints } from './evidence.js';
 
 const $ = id => document.getElementById(id);
 const mmss = s => `${String(Math.floor(Math.max(0, s) / 60)).padStart(2, '0')}:${String(Math.floor(Math.max(0, s) % 60)).padStart(2, '0')}`;
@@ -39,10 +40,15 @@ export const ThiefExtras = {
     for (const c of layout.cameras) { this.camYaw[c.id] = c.yaw; this.camOn[c.id] = true; }
     this.lastWhir = {};
     this.twSide = {}; this.twCool = {};
+    this.mirroring = null;          // { id, t, x, z } fitting a beam mirror
     this.gasRoom = null; this.gasPhase = null;
     this.timeLeft = this.net ? null : CFG.ROUND_TIME;   // solo keeps its own clock
     this.stats = { time: 0, noise: 0, spotted: 0, power: 0, picks: 0, peakPanic: 0 };
     this.path = []; this.events = []; this.pathTimer = 0;
+    this.nightT = 0;
+    this.policeComing = false;
+    if (!this.prints) this.prints = new Footprints(this.scene, this.world.puddles || []);
+    this.prints.clear();
     this.lockpick = new Lockpick({
       onSet: () => audio.pick('set', this._pickPos()),
       onFail: () => {
@@ -96,11 +102,13 @@ export const ThiefExtras = {
   // ---------------------------------------------------------------------------
   /** Returns true if the message was handled here. */
   _handleExtra(m) {
+    if (this._handleRealism(m)) return true;
     switch (m.t) {
       case MSG.CAM: {
         const old = this.camYaw[m.id];
         this.camYaw[m.id] = m.yaw; this.camOn[m.id] = m.on !== false;
         this.world.setCameraYaw(m.id, m.yaw);
+        if (m.w !== undefined) this.world.setCameraWatched(m.id, !!m.w);   // status LED: someone is watching
         const c = layout.cameras.find(x => x.id === m.id);
         if (c && Math.abs(old - m.yaw) > 0.01 && Math.hypot(c.x - this.pos.x, c.z - this.pos.z) < 12 && this.time - (this.lastWhir[m.id] || 0) > 0.6) {
           this.lastWhir[m.id] = this.time;
@@ -161,10 +169,22 @@ export const ThiefExtras = {
         if (roomAt(this.pos.x, this.pos.z)?.id === m.room) this._hint('PING — hold still…', 1500);
         return true;
       }
+      case MSG.NIGHT:
+        if (m.ev === 'clock' && Number.isFinite(m.nt)) this.nightT = m.nt;
+        else if (m.ev === 'truck') {
+          audio.thud(0.5, 45, { x: m.x, y: 1, z: m.z });
+          audio.clank({ x: m.x, y: 1, z: m.z });
+          this._hint('04:00 — a truck is backing up to the loading dock.', 3000);
+        } else if (m.ev === 'ident') {
+          this._hint(`${m.by} got a clear look at your face.`, 3000);
+          this.staticFx = Math.max(this.staticFx, 0.5);
+        }
+        return true;
       case MSG.TIMER:
         this.timeLeft = m.left;
+        if (m.response) this.policeComing = true;
         if (m.warn) {
-          this._hint(m.response ? 'SECURITY RESPONDING — they know. ONE MINUTE. GET OUT.' : 'SECURITY IS ONE MINUTE OUT', 3500);
+          this._hint(m.response ? `POLICE DISPATCHED — on site in ${mmss(m.left)}. GET OUT.` : 'ONE MINUTE TO 05:00 — THE CLEANERS ARE COMING', 3500);
           audio.alarm(2, { x: 0, y: 2, z: -6 });
           if (m.response) this.panic = Math.min(1, this.panic + 0.2);
         }
@@ -177,7 +197,8 @@ export const ThiefExtras = {
         if (m.ev === 'caught') vol = 1;
         if (vol < 0.06) return true;
         audio.radio({ x: m.x, y: 1.6, z: m.z });
-        speak(m.line, { who: 'GUARD', volume: vol, dir: directionOf(m.x, m.z, this.pos.x, this.pos.z, this.yaw) });
+        speak(m.line, { who: m.who || 'GUARD', volume: vol, dir: directionOf(m.x, m.z, this.pos.x, this.pos.z, this.yaw) });
+        if (m.ev === 'witness') { this.panic = Math.min(1, this.panic + 0.15); this._hint(`${m.who || 'Someone'} saw you — they’re calling it in.`, 3000); }
         if (m.ev === 'chase') { this.panic = Math.min(1, this.panic + 0.1); if (vol > 0.25) audio.music?.sting('spotted'); }
         return true;
       }
@@ -203,6 +224,7 @@ export const ThiefExtras = {
     if (m.reinforced) this.world.setDoorReinforced(m.reinforced, true);
     if (m.msensor) this._onMSensor(m.msensor);
     if (m.blackout !== undefined && !!m.blackout !== this.blackout) this._setBlackout(!!m.blackout);
+    this._applyRealism(m);
     if (m.phase && !m.over) this._setPhase(m.phase, m.left, m);
   },
 
@@ -250,6 +272,13 @@ export const ThiefExtras = {
   _interactExtra() {
     if (this.hidden) { this._exitHide(); return true; }
     if (this.picking) { this._cancelPick('Stopped picking.'); return true; }
+    // A beam in front of us (night vision only: it's infrared) + mirrors left?
+    const beam = this._beamUnderAim();
+    if (beam && (this.mirrors || 0) > 0 && !this.heavy) {
+      this.mirroring = { ...beam, t: 0 };
+      audio.click(0.12, 1800);
+      return true;
+    }
     if (this.held) return false;
     // A locked door in front of us?
     const doorId = this._doorUnderCrosshair();
@@ -280,6 +309,56 @@ export const ThiefExtras = {
     return false;
   },
 
+  /**
+   * The armed beam we're looking at, within reach ({id, h, x, z} = the point
+   * on the beam nearest to us), or null. Only in night vision: the beam is
+   * infrared, so without NV you can't aim at it (or tell its height).
+   */
+  _beamUnderAim() {
+    if (this.mode !== 0 || this.blackout || this.hidden) return null;
+    let best = null, bd = 1.6;
+    for (const id in this.world.tripwires) {
+      const t = this.world.tripwires[id].def;
+      if (t.bypassed) continue;
+      const ex = t.x1 - t.x0, ez = t.z1 - t.z0, len2 = ex * ex + ez * ez || 1e-9;
+      const u = Math.max(0.05, Math.min(0.95, ((this.pos.x - t.x0) * ex + (this.pos.z - t.z0) * ez) / len2));
+      const x = t.x0 + ex * u, z = t.z0 + ez * u, d = Math.hypot(x - this.pos.x, z - this.pos.z);
+      if (d < bd && this._lookingAt({ x, y: beamHeight(t.h), z }, 2.2, 0.75)) { bd = d; best = { id, h: t.h, x, z }; }
+    }
+    return best;
+  },
+
+  /** Did crossing beam `t` just now get past it without breaking it? */
+  _beamPassed(t) {
+    if (t.h === 'high') return this.crouching;                                   // ducked under
+    return !this.crouching && !this.sprinting && this.vel.length() < CFG.BEAM_STEP_MAX;   // stepped over, slowly
+  },
+
+  /** Holding E on a beam: fit the mirrors (3 s, standing still). */
+  _updateMirroring(dt) {
+    const M = this.mirroring;
+    if (!M) return;
+    const t = this.world.tripwires[M.id];
+    const k = this.keys;
+    let why = null;
+    if (!t || t.def.bypassed) why = '';
+    else if (!k.KeyE) why = 'Let go — the mirrors aren’t fitted.';
+    else if (k.KeyW || k.KeyA || k.KeyS || k.KeyD || this.moving) why = 'You moved — start again.';
+    else if (this.mode !== 0 || this.blackout) why = 'You can’t see the beam any more.';
+    if (why !== null) { this.mirroring = null; if (why) this._hint(why, 1500); return; }
+    M.t += dt;
+    if (M.t < CFG.MIRROR_TIME) return;
+    this.mirroring = null;
+    this.mirrors--;
+    this._updateInv();
+    const at = { x: +M.x.toFixed(2), z: +M.z.toFixed(2) };
+    this.world.setTripwireBypassed(M.id, at);
+    this._send({ t: MSG.SENSOR, id: M.id, kind: 'mirror', ...at });
+    audio.click(0.2, 2600);
+    this._hint(`Beam mirrored. ${this.mirrors} mirror${this.mirrors === 1 ? '' : 's'} left. It flickered on their panel.`, 2500);
+    this.events.push({ t: this.time, type: 'mirror', x: M.x, z: M.z });
+  },
+
   /** Is the camera looking at point p (within `dist` m, dot > `minDot`)? */
   _lookingAt(p, dist, minDot) {
     const eye = this.camera.position;
@@ -294,6 +373,17 @@ export const ThiefExtras = {
   _promptText() {
     if (this.hidden) return 'E — leave hiding spot';
     if (this.picking) return '';
+    if (this.mirroring) {
+      const k = Math.min(1, this.mirroring.t / CFG.MIRROR_TIME), n = 10;
+      return `FITTING MIRRORS ${'▮'.repeat(Math.round(k * n))}${'▯'.repeat(n - Math.round(k * n))} — keep holding E, don’t move`;
+    }
+    const beam = this._beamUnderAim();
+    if (beam) {
+      const how = beam.h === 'high' ? 'HIGH BEAM — crouch to pass under' : 'LOW BEAM — hold X to step over slowly';
+      return (this.mirrors || 0) > 0 && !this.heavy ? `${how} · hold E — mirror it (${this.mirrors} left)` : how;
+    }
+    const rp = this._promptRealism();
+    if (rp !== null) return rp;
     const doorId = this._doorUnderCrosshair();
     if (doorId) {
       const door = this.world.doors[doorId];
@@ -312,7 +402,7 @@ export const ThiefExtras = {
       const front = { x: h.x + Math.cos(h.face) * 0.6, z: h.z + Math.sin(h.face) * 0.6 };
       if (Math.hypot(front.x - this.pos.x, front.z - this.pos.z) < 1.3 && this._lookingAt({ x: h.x, y: h.type === 'desk' ? 0.4 : 1.0, z: h.z }, 2, 0.45)) return `E — hide (${h.name.toLowerCase()})`;
     }
-    return '';
+    return this._vaultPrompt();
   },
 
   // ---------------------------------------------------------------------------
@@ -493,20 +583,39 @@ export const ThiefExtras = {
     }
     this._updateProjectiles(dt);
 
-    // Tripwires: crossing the beam line trips it (unless hidden or the power is out)
+    this._updateMirroring(dt);
+
+    // Tripwires: crossing the beam line trips it, unless hidden, the power is
+    // out, it's mirrored, or you got past it the right way: under a HIGH beam
+    // crouching, over a LOW beam upright and slowly (not sprinting, not
+    // crouch-shuffling through it).
     for (const id in this.world.tripwires) {
       if (this.blackout) { this.twSide[id] = undefined; continue; }
       const t = this.world.tripwires[id].def;
+      if (t.bypassed) { this.twSide[id] = undefined; continue; }
       const ex = t.x1 - t.x0, ez = t.z1 - t.z0, len2 = ex * ex + ez * ez;
       const side = Math.sign(ex * (this.pos.z - t.z0) - ez * (this.pos.x - t.x0));
       const u = ((this.pos.x - t.x0) * ex + (this.pos.z - t.z0) * ez) / len2;
       const prev = this.twSide[id];
       this.twSide[id] = side;
-      if (prev !== undefined && side !== prev && side !== 0 && u > -0.05 && u < 1.05 && !this.hidden && (this.twCool[id] || 0) < this.time) {
-        this.twCool[id] = this.time + 3;
-        this._send({ t: MSG.SENSOR, id });
-        if (this.mode === 0) this._hint('You broke a beam.', 1500);
+      if (prev !== undefined && side !== prev && side !== 0 && u > -0.05 && u < 1.05 && !this.hidden) {
+        if (this._beamPassed(t)) {
+          if (this.mode === 0) this._hint(t.h === 'high' ? 'Under the beam.' : 'Over the beam.', 1000);
+        } else if ((this.twCool[id] || 0) < this.time) {
+          this.twCool[id] = this.time + 3;
+          this._send({ t: MSG.SENSOR, id });
+          if (this.mode === 0) this._hint(t.h === 'high' ? 'You walked into a HIGH beam — should have crouched.' : 'You broke a LOW beam — step over it slowly (hold X).', 2000);
+        }
       }
+    }
+
+    // Wet soles leave footprints (evidence the guards can find)
+    if (this.phase === 'live' && !this.over) {
+      this.nightT += dt;
+      if (this.prints.step(this.pos.x, this.pos.z, this.time, { hidden: !!this.hidden, y: this.pos.y + 1.6 })) {
+        this._hint('Wet shoes — you’re leaving footprints.', 2500);
+      }
+      this.prints.update(this.time);
     }
 
     // Gas in my room
@@ -516,7 +625,8 @@ export const ThiefExtras = {
       if (roomAt(this.pos.x, this.pos.z)?.id === this.gasRoom) this.gasTime = Math.max(this.gasTime, 0.6);
     }
 
-    // Guard: interpolate + footsteps
+    // Guard: (solo AI) + interpolate + footsteps
+    this._updateSoloGuard(dt);
     this._updateGuardView(dt);
 
     // Cameras watching me: glitch on entry
@@ -539,9 +649,9 @@ export const ThiefExtras = {
     if (this.timeLeft !== null) {
       this.timeLeft -= dt;
       const el = $('hud-timer');
-      el.textContent = `SECURITY ETA ${mmss(this.timeLeft)}`;
+      el.textContent = this.policeComing ? `POLICE ETA ${mmss(this.timeLeft)}` : `CLEANERS 05:00 · ${mmss(this.timeLeft)}`;
       el.classList.toggle('urgent', this.timeLeft < 60);
-      if (!this.net && this.timeLeft <= 0) this._soloEnd(false, 'Security arrived.');
+      if (!this.net && this.timeLeft <= 0) this._soloEnd(false, 'The cleaners arrived at 05:00.');
     }
 
     // Stats + replay path

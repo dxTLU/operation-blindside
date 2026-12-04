@@ -8,6 +8,29 @@
   <link href="https://fonts.googleapis.com/css2?family=Share+Tech+Mono&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="./style.css">
 
+  <!-- Startup failure banner: a blocked CDN or missing WebGL otherwise leaves a silent black screen. -->
+  <script>
+  (function () {
+    function show(msg) {
+      if (document.getElementById('fatal-banner')) return;
+      var d = document.createElement('div'); d.id = 'fatal-banner';
+      d.style.cssText = 'position:fixed;left:0;right:0;top:0;z-index:99999;background:#300;color:#fff;font:14px monospace;padding:12px 16px;white-space:pre-wrap';
+      d.textContent = 'Operation: Blindside could not start.\n' + msg + '\nTry Chrome/Edge with hardware acceleration on, and allow cdn.jsdelivr.net.';
+      (document.body || document.documentElement).appendChild(d);
+    }
+    window.addEventListener('error', function (e) {
+      var t = e.target;
+      if (t && t.tagName === 'SCRIPT' && !/peerjs/.test(t.src)) show('Failed to load ' + (t.src || 'a script') + ' (blocked network or offline?).');
+      else if (e.message && /webgl|three|import|module/i.test(e.message)) show(e.message);
+    }, true);
+    window.addEventListener('unhandledrejection', function (e) { show(String(e.reason && e.reason.message || e.reason)); });
+    window.addEventListener('DOMContentLoaded', function () {
+      var c = document.createElement('canvas');
+      if (!(c.getContext('webgl2') || c.getContext('webgl'))) show('WebGL is not available in this browser.');
+    });
+  })();
+  </script>
+
   <!-- PeerJS (WebRTC helper). Exposes a global `Peer`. -->
   <script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
 
@@ -61,7 +84,7 @@
       <h2>HOW TO PLAY</h2>
       <h3>THIEF</h3>
       <ul>
-        <li><b>WASD</b> move · <b>Mouse</b> look · <b>Shift</b> sprint · <b>Ctrl</b> toggle crouch (or hold <b>C</b>)</li>
+        <li><b>WASD</b> move · <b>Mouse</b> look · <b>Shift</b> sprint · <b>Ctrl</b> toggle crouch (or hold <b>C</b>) · hold <b>X</b> step carefully (over low beams)</li>
         <li><b>F</b> flashlight · <b>N</b> night vision / colour · <b>G</b> throw a bottle · <b>Q</b> camera jammer · <b>E</b> interact (loot, keycard, hide, pick a lock) · <b>O</b> settings · <b>Esc</b> release mouse · <b>F9</b> shadows on/off</li>
         <li><b>Each round:</b> pick <b>2 items</b> (bottles, camera jammer, fast lockpick, spare NV battery, soft shoes) and your <b>entrance</b> — the main door plus one other is open: the <b>loading dock</b> (next to the vault, lit, on camera) or the <b>roof hatch</b> (silent crawl, the gold won't fit). Then <b>45 s of prep</b>: drive the scout drone under doors to mark the keycard and the loot room. <b>ENTER</b> = ready.</li>
         <li>The building is a <b>ring</b>: every loot room has two ways in. The loot is behind a <b>keycard</b> door in one of three rooms (vault, server room, offices); the card is somewhere else. <b>Panic is your health</b>: maxed for 7 s and you collapse. Hide in lockers / under desks to calm down — but a guard <b>sweeping</b> the room checks them. Locked doors can be <b>picked</b> (E), unless reinforced.</li>
@@ -71,16 +94,22 @@
         <li><b>Doors:</b> aim at a door, <b>hold left mouse</b> and move the mouse sideways. Move it <b>slowly</b> — fast doors creak and the Overseer hears them.</li>
         <li>Steal the <b>gold bar</b> (heavy: no flashlight, no sprint) or the <b>documents</b> from the VAULT and bring them back to the green <b>EXIT</b> zone.</li>
         <li>Your microphone is bugged. The more you panic, the louder it transmits. Keep calm. Keep quiet.</li>
+        <li><b>Floors</b> carry sound differently: gravel and metal are loud, carpet is quiet, linoleum squeaks when you run. Your <b>load</b> (kg) slows you, makes you breathe harder and land heavier. <b>SPACE</b> vaults low furniture (not with the gold). Running into furniture is loud.</li>
+        <li><b>Evidence:</b> you track mud in from outside and scuff the dust in storage, the vault and the plant room. Doors you leave open and documents you take get noticed by guards and cameras.</li>
+        <li><b>Blend in:</b> staff work late, a driver delivers, a janitor cleans. Walk calmly in lit areas and a camera operator takes a long look before calling it. Running, crouching, a torch in a lit room, restricted rooms and loitering at secure doors give you away. Civilians who see you call it in.</li>
+        <li><b>Hands on the building:</b> <b>E</b> at a wall switch or the breaker panel kills lights (the terminal sees the change). <b>Hold E</b> at a camera's <b>junction box</b> to splice a loop into its feed for 45 s. A camera LED that's <b>solid</b> means someone is watching that feed right now.</li>
       </ul>
       <h3>OVERSEER</h3>
       <ul>
-        <li>You can't see the thief. Watch the <b>camera feeds</b>, <b>sensor pings</b> and listen to the <b>AUDIO INTERCEPT</b>.</li>
+        <li>You can't see the thief. This is a building-management terminal: <b>sensor nodes</b> (motion, door contacts, decibel meters, tripwires), <b>HVAC</b> readings, <b>2 CCTV feeds at a time</b> and the <b>AUDIO INTERCEPT</b>. Unwatched cameras only raise a motion (VMD) alarm. A watched camera needs a few seconds to identify someone who acts like staff.</li>
+        <li><b>Routine noise:</b> a late worker, a delivery, the shift change, the janitor, a stray cat, AC drafts, sensor faults. Verify before you act. Guards take time to answer the radio and to unlock doors.</li>
+        <li><b>Command line:</b> type <b>HELP</b> (e.g. <b>LOCK D3</b>, <b>PAGE GUARD SERVER</b>, <b>VIEW C3</b>, <b>HVAC CYCLE VAULT</b>, <b>LOCKDOWN EAST</b>). A sector lockdown knocks out the other wing's cameras; every locked maglock drains power.</li>
         <li>Everything costs <b>POWER</b> (recharges): light 5, lock 10, breaker 15, tripwire 15, ping 20, guard 10, alarm 25, gas 40, lockdown 60.</li>
         <li>Click a <b>room</b> to light it, <b>PING</b> it, <b>GAS</b> it (3 s warning, 5 s gas) or <b>SEND THE GUARD</b>. Click a <b>camera</b> to turn it or set it sweeping. Place <b>TRIPWIRES</b> across corridors.</li>
         <li><b>Prep (45 s):</b> 2 free tripwires, <b>reinforce</b> one door (can't be picked), aim cameras, set the guard to <b>ROAM</b> or <b>HOLD</b> a room. If a camera sees the Thief's drone, click it to destroy it.</li>
         <li><b>Loadout (2):</b> +1 tripwire · backup guard for 30 s · movable motion sensor · faster power recharge.</li>
         <li>The guard <b>sweeps</b> a random room every ~60 s (or one you pick, ⚡20) and opens the hiding spots. <b>BLACKOUT</b> (⚡30, once): all lights die for 8 s — your cameras too. Lifting the gold starts a 30 s <b>SILENT ALARM</b>; then security is a minute out.</li>
-        <li>You win if a guard catches them, the gas gets them, they're sealed in a room for 12 s, their <b>STRESS</b> stays maxed for 7 s, or security arrives at 6:00. Bonus: won with ⚡50+ left +30 · won by panic collapse +50.</li>
+        <li>You win if a guard catches them, the gas gets them, they're sealed in a room for 12 s, their <b>STRESS</b> stays maxed for 7 s, or they're still inside at 05:00 (the cleaners) or when the police arrive. Bonus: won with ⚡50+ left +30 · won by panic collapse +50.</li>
       </ul>
       <button class="btn" id="btn-help-close">CLOSE</button>
     </div>
@@ -92,9 +121,13 @@
     <div id="hud-rec"><span class="blink">●</span> REC <span id="hud-mode">NV  IR ON</span></div>
     <div id="hud-time">----</div>
     <div id="hud-batt"><span class="batt"><i></i><i></i><i></i><i></i></span> <span id="hud-batt-pct">NV 100%</span><br><span class="dim-hud">BODYCAM-07</span></div>
-    <div id="hud-timer">SECURITY ETA --:--</div>
+    <div id="hud-timer">CLEANERS 05:00 · --:--</div>
     <div id="hud-inv"></div>
     <div id="hud-intel"></div>
+    <div id="hud-sched"></div>
+    <div id="hud-load"><span id="hud-load-txt">LOAD 0.0 kg</span><div class="meter"><div id="hud-load-fill"></div></div></div>
+    <div id="hud-blend"></div>
+    <div id="splice" class="hidden"><div id="splice-title">SPLICING CCTV LINE</div><div class="meter"><div id="splice-fill"></div></div><div class="dim-hud">hold E · let go to stop</div></div>
     <div id="crosshair"></div>
     <div id="prompt"></div>
     <div id="hint"></div>
@@ -122,6 +155,9 @@
       <button class="btn small-btn" id="btn-ov-settings">SETTINGS</button>
       <span id="ov-status" class="status">OFFLINE</span>
       <span id="ov-alert">CALM</span>
+      <span id="ov-level" data-lvl="0">BUILDING: ROUTINE</span>
+      <span id="ov-night" style="display:none">01:30</span>
+      <span id="ov-time" title="Building clock and the next scheduled routine">23:00</span>
       <span id="ov-clock">SECURITY ETA 06:00</span>
     </header>
     <div id="ov-map"><canvas id="blueprint"></canvas><div id="ov-banner">INTRUDER CONFIRMED</div></div>
@@ -132,8 +168,11 @@
         <div class="meter"><div id="power-fill"></div></div>
         <div class="trap-grid">
           <button class="btn" id="trap-tripwire">TRIPWIRE</button>
+          <button class="btn" id="trap-twh" title="Height of the next beam you place. LOW: they can step over it slowly. HIGH: they can crouch under it.">BEAM: LOW ▁</button>
           <button class="btn danger" id="trap-alarm">ALARM</button>
-          <button class="btn danger" id="trap-lockdown">LOCKDOWN ×1</button>
+          <button class="btn" id="trap-verify" title="Stand in for the monitoring centre: confirm a recent sighting on video and dispatch the police without waiting for the keyholder">VERIFY ALARM</button>
+          <button class="btn danger" id="trap-lockdown">LOCKDOWN WEST</button>
+          <button class="btn danger" id="trap-lockdown-e">LOCKDOWN EAST</button>
           <button class="btn danger" id="trap-blackout">BLACKOUT ×1</button>
           <button class="btn hidden" id="trap-backup">BACKUP GUARD</button>
           <button class="btn hidden" id="trap-sensor">MOVE SENSOR</button>
@@ -143,7 +182,8 @@
       <section id="ov-audio"><h3>AUDIO INTERCEPT</h3><canvas id="icpt" width="300" height="70"></canvas>
         <div class="stress-row"><span>STRESS</span><div class="meter"><div id="stress-fill"></div></div><b id="stress-val">0%</b></div>
         <div id="icpt-status" class="dim small">NO CARRIER</div></section>
-      <section id="ov-logwrap"><h3>EVENT LOG</h3><div id="log"></div></section>
+      <section id="ov-logwrap"><h3>EVENT LOG</h3><div id="log"></div>
+        <input id="ov-cmd" placeholder="&gt; command (type HELP)" autocomplete="off" spellcheck="false"></section>
     </div>
     <div class="scanlines"></div>
   </div>
@@ -200,6 +240,7 @@
           <div id="match-score"></div>
           <div id="bonuses"></div>
           <div id="stats"></div>
+          <div id="debrief"></div>
         </div>
         <canvas id="replay" width="560" height="230"></canvas>
       </div>
